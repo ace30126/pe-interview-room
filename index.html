@@ -433,6 +433,7 @@ textarea.paste{width:100%;min-height:150px;font-family:var(--font-num);font-size
         <button role="tab" data-tab="bulk">일괄 등록</button>
         <button role="tab" data-tab="gichul">기출 검토</button>
         <button role="tab" data-tab="log">초대 이력</button>
+        <button role="tab" data-tab="round">회차 보관</button>
       </div>
       <div id="adminBody"></div>
     </section>
@@ -1932,12 +1933,22 @@ const ko = (a, b) => String(a).localeCompare(String(b), "ko");
 const AD = {tab:"mem", mem:[], alias:[], log:null, logKw:"", gichul:null, memKw:"", memOff:false, aclMode:"cand", aclKw:"", aclGrp:"", aclWho:"",
   bulk:{grp:"", field:"정보관리기술사", round:"", text:""}, pick:{}, rows:null, gKw:"", gRev:true, gOpen:new Set()};
 const actMembers = () => DB.members.slice().sort((a,b) => ko(a.name, b.name));
-const rpcMissing = m => /Could not find the function|does not exist/i.test(m) ? "DB 함수가 아직 없습니다. data/pe_admin.sql과 sql/2026-10-19_부채정리.sql을 SQL Editor에서 먼저 실행하세요" : m;
+const rpcMissing = (m, f) => /Could not find the function|does not exist/i.test(m) ? `DB 함수가 아직 없습니다. ${f || "data/pe_admin.sql과 sql/2026-10-19_부채정리.sql"}을 먼저 적용하세요` : m;
+// 되돌리기 어려운 버튼은 한 번 더 누르게 한다 (key가 바뀌면 다시 묻는다)
+function armed(b, key, text, ms = 4000){
+  if (b.dataset.armed === key) return true;
+  const orig = b.dataset.orig || (b.dataset.orig = b.textContent);
+  b.dataset.armed = key; b.textContent = text;
+  setTimeout(() => { if (b.isConnected && b.dataset.armed === key) { delete b.dataset.armed; b.textContent = orig; } }, ms);
+  return false;
+}
 Object.assign(API, {
   async adminMembers(){ return must(await sb.from("pe_members").select("email,name,role,active").order("name")); },
   // 같은 사람의 다른 주소 (표가 아직 없으면 빈 목록)
   async adminAliases(){ const r = await sb.from("pe_alias").select("email,person,at").order("at", {ascending:false}); return r.error ? [] : r.data; },
   async inviteLog(){ return must(await sb.from("pe_invite_log").select("id,kind,cand_id,email,by_email,at").order("at", {ascending:false}).limit(500)); },
+  // 회차 보관 (표가 아직 없으면 null)
+  async adminRounds(){ const r = await sb.from("pe_rounds").select("name,closed_on,archived_at,note").order("closed_on", {ascending:false}); return r.error ? null : r.data; },
 });
 const aliasOf = e => (AD.alias.find(a => a.email === e) || {}).person || e;
 async function refreshDB(){ DB = await call("boot", null, {quiet:true}); renderTree(); }
@@ -1960,6 +1971,7 @@ async function adminTab(t){
     else if (t === "acl") renderAcl();
     else if (t === "bulk") { AD.alias = await call("adminAliases"); renderBulk(); }
     else if (t === "log") { AD.log = await call("inviteLog"); renderLog(); }
+    else if (t === "round") { AD.rounds = await call("adminRounds"); renderRound(); }
     else { if (!AD.gichul) AD.gichul = await call("gichul"); renderGichul(); }
   } catch(e){ $("#adminBody").innerHTML = `<div class="panel empty-msg">불러오지 못했습니다: ${esc(e.message)}</div>`; }
 }
@@ -1992,6 +2004,11 @@ function renderMem(){
     <datalist id="memAll">${AD.mem.filter(m => m.role !== "admin" && !AD.alias.some(a => a.email === m.email)).map(m => `<option value="${esc(m.email)}">${esc(m.name)}</option>`).join("")}</datalist>
     ${AD.alias.length ? `<div class="tblw"><table class="at"><thead><tr><th>묶은 주소</th><th>대표 계정</th><th>연결일</th><th></th></tr></thead><tbody>${AD.alias.map(a => `<tr><td>${esc(a.email)}</td><td>${esc(nameOf(a.person))} · ${esc(a.person)}</td><td class="num">${esc(String(a.at).slice(0, 10))}</td>
       <td><button class="btn sm ghost" data-a="aliasUnlink" data-em="${esc(a.email)}">해제</button></td></tr>`).join("")}</tbody></table></div>` : ""}</div>
+  <div class="panel asec"><h3>이메일 변경</h3>
+    <p class="hint">한 사람이 로그인 주소를 바꿀 때 씁니다 (예: 네이버 → Gmail). 새 주소로 계정을 만들고 면접위원 세션·초대·응시자 이메일·질문 카드·답변 기록을 전부 옮깁니다. 옛 주소는 위 '같은 사람 연결' 목록에 비활성으로 남아, 옛 주소로 로그인하거나 초대해도 새 계정으로 들어옵니다. 새 주소가 이미 회원이면 '같은 사람 연결'을 쓰세요.</p>
+    <div class="arow"><select id="ceOld" aria-label="바꿀 사람" style="flex:1 1 16em"><option value="">바꿀 사람 선택</option>${act.filter(m => m.email !== DB.me.email && m.role !== "admin").map(m => `<option value="${esc(m.email)}">${esc(m.name)} · ${esc(m.email)}</option>`).join("")}</select>
+      <span class="muted">→</span><input type="text" id="ceNew" placeholder="새 이메일" style="flex:1 1 16em" aria-label="새 이메일">
+      <button class="btn" data-a="emailChange">변경</button></div></div>
   ${plans.length ? `<div class="panel asec"><h3>미가입 배정 면접위원</h3>
     <p class="hint">배정표에 이름만 있고 아직 가입 전인 면접위원입니다. 가입한 계정을 골라 연결하면 그 이름이 붙은 세션 전부의 면접위원으로 들어갑니다.</p>
     <div class="tblw"><table class="at"><thead><tr><th>배정 이름</th><th>세션</th><th>연결할 계정</th><th></th></tr></thead><tbody>${plans.map(p => {
@@ -2007,6 +2024,26 @@ function renderMem(){
         <td><select data-f="role" aria-label="역할"${lock}><option value="member" ${m.role !== "admin" ? "selected" : ""}>일반</option><option value="admin" ${m.role === "admin" ? "selected" : ""}>관리자</option></select></td>
         <td><input type="checkbox" data-f="active" ${m.active ? "checked" : ""} aria-label="활성"${lock}></td><td class="num">${ivN(m.email)}</td><td class="num">${cN(m.email)}</td></tr>`; }).join("")
       || `<tr><td colspan="6" class="empty-msg">해당하는 사람이 없습니다</td></tr>`}
+    </tbody></table></div></div>`;
+}
+/* 회차 보관: pe_rounds 행 = 마감일(포함)까지 세션을 보관 (sql/2026-11-30_회차아카이브.sql) */
+function renderRound(){
+  const rs = AD.rounds;
+  if (!rs) { $("#adminBody").innerHTML = `<div class="panel empty-msg">회차 표(pe_rounds)를 읽지 못했습니다. sql/2026-11-30_회차아카이브.sql 적용 여부를 확인하세요</div>`; return; }
+  const upto = d => DB.sessions.filter(s => s.date && String(s.date) <= String(d)).length;
+  $("#adminBody").innerHTML = `
+  <div class="panel asec"><h3>회차 보관</h3>
+    <p class="hint">면접시험이 끝난 회차를 보관하면, 마감일까지(그날 포함) 세션은 그 세션의 면접위원·등록자·초대받은 사람·응시자 본인·관리자만 봅니다. 같은 응시자를 맡았다는 이유로 다른 면접위원의 세션을 읽던 길이 끊기고, 응시자 본인에게는 종료 전이라 가려 두던 세션이 열립니다. 보관 해제하면 원래대로 돌아갑니다.</p>
+    <div class="arow"><input type="text" id="arName" placeholder="회차 (예: 141회)" style="flex:0 1 9em" aria-label="회차">
+      <input type="date" id="arDate" aria-label="마감일 (면접시험 마지막 날)" title="마감일 (면접시험 마지막 날)">
+      <input type="text" id="arNote" placeholder="메모 (선택)" style="flex:1 1 14em" aria-label="메모">
+      <button class="btn primary" data-a="roundAdd">보관</button></div></div>
+  <div class="panel asec"><h3>회차 목록</h3>
+    <div class="tblw"><table class="at"><thead><tr><th>회차</th><th>마감일</th><th>마감일까지 세션 (누적)</th><th>상태</th><th>메모</th><th></th></tr></thead><tbody>
+    ${rs.map(r => `<tr><td>${esc(r.name)}</td><td class="num">${esc(r.closed_on)}</td><td class="num">${upto(r.closed_on)}</td>
+      <td>${r.archived_at ? `보관 (${esc(String(r.archived_at).slice(0, 10))})` : `<span class="muted">보관 안 함</span>`}</td><td>${esc(r.note || "")}</td>
+      <td><button class="btn sm${r.archived_at ? " ghost" : ""}" data-a="roundToggle" data-rn="${esc(r.name)}">${r.archived_at ? "보관 해제" : "보관"}</button></td></tr>`).join("")
+      || `<tr><td colspan="6" class="empty-msg">보관한 회차가 없습니다</td></tr>`}
     </tbody></table></div></div>`;
 }
 const ADMIN_ACT = {
@@ -2044,6 +2081,36 @@ const ADMIN_ACT = {
     try { must(await sb.rpc("pe_admin_unlink_alias", {palias:b.dataset.em})); } catch(e){ throw new Error(rpcMissing(e.message)); }
     [AD.mem, AD.alias] = await Promise.all([call("adminMembers"), call("adminAliases")]); await refreshDB(); renderMem();
     toast(`${b.dataset.em} 연결을 해제했습니다 (옮긴 기록은 대표 계정에 남음)`);
+  },
+  async emailChange(b){
+    const o = $("#ceOld").value, n = $("#ceNew").value.trim().toLowerCase();
+    if (!o) return toast("바꿀 사람을 고르세요");
+    if (!EMAIL_RE.test(n)) { $("#ceNew").focus(); return toast("새 이메일 형식이 아닙니다"); }
+    if (o === n) return toast("같은 이메일입니다");
+    if (AD.mem.some(m => m.email === n)) return toast("새 주소가 이미 회원입니다. '같은 사람 연결'을 쓰세요");
+    if (!armed(b, o + ">" + n, `한 번 더 누르면 ${nameOf(o)}: ${o} → ${n}`)) return;
+    let r;
+    try { r = must(await sb.rpc("pe_admin_change_email", {pold:o, pnew:n})); } catch(e){ throw new Error(rpcMissing(e.message, "sql/2026-11-30_관리자버튼.sql")); }
+    [AD.mem, AD.alias] = await Promise.all([call("adminMembers"), call("adminAliases")]); await refreshDB(); renderMem();
+    toast(`${r.name || o} 이메일 변경 → ${n}: 세션 ${r.sessions} · 응시자 ${r.cands} · 질문 카드 ${r.cards}건 옮김`);
+  },
+  async roundAdd(b){
+    const name = $("#arName").value.trim(), d = $("#arDate").value, note = $("#arNote").value.trim();
+    if (!name) { $("#arName").focus(); return toast("회차를 입력하세요"); }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) { $("#arDate").focus(); return toast("마감일(면접시험 마지막 날)을 고르세요"); }
+    if (d > today()) return toast("마감일이 오늘 이후입니다. 면접시험이 끝난 뒤 보관하세요");
+    if (AD.rounds.some(r => r.name === name)) return toast("이미 있는 회차입니다. 목록에서 보관·해제하세요");
+    if (!armed(b, name + ">" + d, `한 번 더 누르면 ${name} 보관 (${d}까지)`)) return;
+    must(await sb.from("pe_rounds").insert({name, closed_on:d, archived_at:new Date().toISOString(), note}).select("name"));
+    AD.rounds = await call("adminRounds"); renderRound(); toast(`${name}을 보관했습니다`);
+  },
+  async roundToggle(b){
+    const r = AD.rounds.find(x => x.name === b.dataset.rn); if (!r) return;
+    const on = !r.archived_at;
+    if (!armed(b, "1", `한 번 더 누르면 ${on ? "보관" : "보관 해제"}`, 3000)) return;
+    const done = must(await sb.from("pe_rounds").update({archived_at: on ? new Date().toISOString() : null}).eq("name", r.name).select("name"));
+    if (!done.length) throw new Error("저장하지 못했습니다 (권한 확인)");
+    AD.rounds = await call("adminRounds"); renderRound(); toast(`${r.name}을 ${on ? "보관했습니다" : "보관 해제했습니다"}`);
   },
   aclMode(b){ AD.aclMode = b.dataset.m; renderAcl(); },
   async uninv(b){

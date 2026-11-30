@@ -1,0 +1,27 @@
+# Supabase Free 프로젝트는 7일 동안 요청이 없으면 정지된다 -> 주 2회 DB를 한 번 부른다
+# pe_ping()은 표를 읽지 않고 true만 돌려주는 함수 (anon 실행 가능). 키는 index.html의 공개 키를 그대로 쓴다
+# 실패하면 GitHub이 저장소 주인에게 메일을 보낸다 = 정지·장애 알림 역할도 한다
+name: keepalive
+on:
+  schedule:
+    - cron: "17 0 * * 1,4"   # 월·목 09:17 KST
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: ping
+        run: |
+          URL=$(grep -oP 'const SB_URL = "\K[^"]+' index.html)
+          KEY=$(grep -oP 'const SB_KEY = "\K[^"]+' index.html)
+          test -n "$URL" && test -n "$KEY"
+          for i in 1 2 3; do
+            body=$(curl -sS --max-time 30 -X POST "$URL/rest/v1/rpc/pe_ping" \
+              -H "apikey: $KEY" -H "Content-Type: application/json" -d '{}') && [ "$body" = "true" ] && { echo "ok $(date -u +%FT%TZ)"; exit 0; }
+            echo "try $i: $body"; sleep 20
+          done
+          exit 1
