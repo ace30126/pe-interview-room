@@ -354,6 +354,7 @@ textarea.paste{width:100%;min-height:150px;font-family:var(--font-num);font-size
       <input type="password" id="pwPass" placeholder="비밀번호" autocomplete="current-password" required>
       <button class="btn" type="submit">로그인</button>
     </form>
+    <p class="muted" style="font-size:12px;margin-top:10px"><a href="privacy.html" target="_blank" rel="noopener">개인정보 처리 안내</a> · <a href="guide.html" target="_blank" rel="noopener">사용 설명서</a></p>
   </div>
 </div>
 
@@ -367,7 +368,7 @@ textarea.paste{width:100%;min-height:150px;font-family:var(--font-num);font-size
       <div class="tfind"><input type="search" id="treeQ" placeholder="이름 검색 (응시자·면접위원)" aria-label="응시자·면접위원 이름 검색" autocomplete="off"></div>
       <nav class="tree" id="tree"></nav>
     </div>
-    <div class="foot"><a href="guide.html" target="_blank" rel="noopener">사용 설명서</a><span id="adminLine"></span></div>
+    <div class="foot"><a href="guide.html" target="_blank" rel="noopener">사용 설명서</a> · <a href="privacy.html" target="_blank" rel="noopener">개인정보 처리 안내</a><span id="adminLine"></span></div>
     <div class="foot" id="meLine" style="margin-top:0"></div>
   </aside>
 
@@ -387,7 +388,7 @@ textarea.paste{width:100%;min-height:150px;font-family:var(--font-num);font-size
 
     <div class="blank" id="blank">왼쪽에서 응시자의 세션을 고르거나, <b>+ 응시자 추가</b>로 시작하세요.</div>
 
-    <div class="robar" id="roBar" hidden>같은 응시자의 다른 회차입니다 · 읽기 전용 · 질문과 총 시간만 보이고 답변 기록·총평은 가려집니다 (요약 메모와 이력카드는 함께 씁니다)</div>
+    <div class="robar" id="roBar" hidden>같은 응시자의 다른 회차입니다 · 읽기 전용 · 질문과 총 시간만 보이고 답변 기록·총평·요약 메모는 가려집니다</div>
     <div class="room" id="room" hidden>
       <aside class="panel cardpane">
         <header><span class="label">이력카드</span><span class="chip" id="candChip"></span><button class="btn sm ghost" id="editCand">정보 수정</button></header>
@@ -431,6 +432,7 @@ textarea.paste{width:100%;min-height:150px;font-family:var(--font-num);font-size
         <button role="tab" data-tab="acl">열람 권한</button>
         <button role="tab" data-tab="bulk">일괄 등록</button>
         <button role="tab" data-tab="gichul">기출 검토</button>
+        <button role="tab" data-tab="log">초대 이력</button>
       </div>
       <div id="adminBody"></div>
     </section>
@@ -588,7 +590,7 @@ const SB_URL = "https://gqvwejjfhpziruqvrtxo.supabase.co";
 const SB_KEY = "sb_publishable_CQAJgMjRRxUAqtQDK0F21g_7duxKLom"; // 공개 키. 권한은 DB의 RLS가 막는다
 const sb = supabase.createClient(SB_URL, SB_KEY);
 const BUCKET = "pe-files";
-let ME = "";
+let ME = "", LOGIN = "";   // ME = DB가 보는 본인(대표 이메일), LOGIN = 실제 로그인한 주소
 const store = { get(k){ try{ return localStorage.getItem(k)||""; }catch(e){ return ""; } }, set(k,v){ try{ localStorage.setItem(k,v); }catch(e){} }, del(k){ try{ localStorage.removeItem(k); }catch(e){} } };
 
 const INTRO = {career:"경력을 중심으로 자기소개를 해 주세요.", project:"가장 성공적이었던 프로젝트를 중심으로 자기소개를 해 주세요.", pros:"본인의 장단점을 중심으로 자기소개를 해 주세요."};
@@ -733,13 +735,17 @@ const API = {
     return {id, boot:await API.boot()};
   },
   async session({id}){
-    const [s, cards] = (await Promise.all([
+    const [sr, cr, pr] = await Promise.all([
       sb.from("pe_sessions").select("*").eq("id", id).single(),
       sb.from("pe_cards").select("*").eq("session_id", id).order("ord"),
-    ])).map(must);
+      // 총평·요약 메모는 따로 둔 표에서 (RLS: 읽기 전용 회차 열람자에게는 안 온다). 표가 아직 없으면 옛 칸을 쓴다
+      sb.from("pe_sess_private").select("overall,memo").eq("session_id", id).maybeSingle(),
+    ]);
+    const s = must(sr), cards = must(cr);
+    const priv = pr.error ? {overall:s.overall || "", memo:s.memo || ""} : (pr.data || {overall:"", memo:""});
     const notes = await notesOf(cards.map(c => c.id));
     return {
-      session: {id:s.id, candId:s.cand_id, date:s.date, time:s.time || "", planIv:s.plan_iv || "", interviewers:s.interviewers, meet:s.meet, overall:s.overall, memo:s.memo || "", createdBy:s.created_by, startedAt:s.started_at || "", endedAt:s.ended_at || "",
+      session: {id:s.id, candId:s.cand_id, date:s.date, time:s.time || "", planIv:s.plan_iv || "", interviewers:s.interviewers, meet:s.meet, overall:priv.overall || "", memo:priv.memo || "", createdBy:s.created_by, startedAt:s.started_at || "", endedAt:s.ended_at || "",
         runCard:s.run_card || "", runSince:s.run_since ? Date.parse(s.run_since) : 0, runBy:s.run_by || ""},
       cards: cards.map(c => ({id:c.id, q:c.q, preset:c.preset, kind:c.kind, src:c.src, followups:c.followups || [], ans:c.ans, t:c.t, tags:c.tags || [], by:c.created_by || "", ord:c.ord, notes:notes[c.id] || {}})),
     };
@@ -835,9 +841,11 @@ const nameOf = email => (DB.members.find(m => m.email === email) || {}).name || 
 async function boot(){
   const {data:{session}} = await sb.auth.getSession();
   if (!session) return gate("Google 계정으로 로그인해야 들어올 수 있습니다.");
-  ME = String(session.user.email || "").toLowerCase();
+  ME = LOGIN = String(session.user.email || "").toLowerCase();
   // 실시간 구독도 로그인 토큰으로 (안 하면 anon으로 붙어 RLS가 변경 알림을 막는다)
   try { sb.realtime.setAuth(session.access_token); } catch(e){}
+  // 같은 사람의 다른 주소로 로그인하면 DB는 대표 이메일로 판단한다(pe_alias). 화면도 그 이메일을 쓴다
+  try { const r = await sb.rpc("pe_me"); if (!r.error && r.data) ME = String(r.data); } catch(e){}
   const gname = (session.user.user_metadata || {}).full_name || (session.user.user_metadata || {}).name || "";
   // 100분 넘게 종료 안 된 세션을 먼저 닫는다 (함수가 아직 없으면 그냥 넘어간다)
   try { await sb.rpc("pe_close_stale"); } catch(e){}
@@ -849,7 +857,7 @@ async function boot(){
   if (gname && !DB.members.find(m => m.email === ME && m.name !== ME.split("@")[0])) {
     try { await sb.rpc("pe_set_my_name", {n:gname}); DB.me.name = gname; const m = DB.members.find(m => m.email === ME); if (m) m.name = gname; } catch(e){}
   }
-  $("#meLine").innerHTML = `${esc(DB.me.name)} (${esc(DB.me.email)})${DB.me.admin?" · 관리자":""} · <a href="#" id="logout">로그아웃</a>`;
+  $("#meLine").innerHTML = `${esc(DB.me.name)} (${esc(DB.me.email)}${LOGIN !== ME ? `, ${esc(LOGIN)}로 로그인` : ""})${DB.me.admin?" · 관리자":""} · <a href="#" id="logout">로그아웃</a>`;
   $("#logout").onclick = async e => { e.preventDefault(); await flush(); await sb.auth.signOut(); location.reload(); };
   $("#adminLine").innerHTML = DB.admins.length ? `<br>관리자 ${DB.admins.map(e => `<a href="mailto:${esc(e)}">${esc(e)}</a>`).join(", ")}` : "";
   $("#adminBtn").hidden = !DB.me.admin;
@@ -1141,8 +1149,12 @@ $("#sumText").oninput = e => { S.session.memo = e.target.value; memoDirty = true
 let editingCand = null, newCandId = null, invList = [], invNames = {};
 // 초대: 이메일만 넣으면 된다. 저장할 때 그 사람이 자동으로 가입된다.
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+// 응시자 본인 이메일은 관리자만 바꾸거나 초대에서 뺄 수 있다 (DB pe_cand_guard와 같은 조건, 저장 전에 미리 막는다)
+const selfLocked = () => !DB.me.admin && !!editingCand && !!editingCand.email;
 function renderInv(){
-  $("#cInv").innerHTML = invList.map(e => `<span class="chip">${esc(invNames[e] ? invNames[e] + " · " + e : DB.members.some(m => m.email === e) ? nameOf(e) + " · " + e : e)}<button type="button" data-unv="${esc(e)}" aria-label="${esc(e)} 초대 취소">×</button></span>`).join("")
+  $("#cInv").innerHTML = invList.map(e => `<span class="chip">${esc(invNames[e] ? invNames[e] + " · " + e : DB.members.some(m => m.email === e) ? nameOf(e) + " · " + e : e)}${selfLocked() && e === editingCand.email
+      ? `<span class="muted" title="응시자 본인은 초대에서 뺄 수 없습니다(관리자에게 요청)" style="padding:0 4px">본인</span>`
+      : `<button type="button" data-unv="${esc(e)}" aria-label="${esc(e)} 초대 취소">×</button>`}</span>`).join("")
     || `<span class="muted" style="font-size:12px">아직 초대한 사람이 없습니다</span>`;
 }
 // 처음 초대하는 사람(아직 가입 안 한 주소)은 이름이 있어야 넣는다. 이미 가입한 사람은 이메일만으로 된다.
@@ -1181,6 +1193,8 @@ function openCandDlg(c, gid){
   $("#cTitle").textContent = c && c.quick ? "정식 응시자로 전환" : c ? "응시자 정보 수정" : "응시자 추가";
   $("#cName").value = c ? (c.quick && c.name.startsWith("즉석 ") ? "" : c.name) : ""; $("#cField").value = c ? (c.field || "정보관리기술사") : "정보관리기술사";
   $("#cRound").value = c ? c.round : ""; $("#cEmail").value = c ? (c.email || "") : "";
+  $("#cEmail").disabled = selfLocked();
+  $("#cEmail").title = selfLocked() ? "응시자 본인 이메일은 관리자만 바꿀 수 있습니다" : "";
   const grps = [...new Set([...DB.cands, ...DB.dir].map(x => x.grp).filter(Boolean))].sort((a,b) => a.localeCompare(b, "ko"));
   $("#grpList").innerHTML = grps.map(g => `<option value="${esc(g)}">`).join("");
   $("#cGrp").value = c ? (c.grp || "") : ((cand() && cand().grp) || (grps.length === 1 ? grps[0] : ""));
@@ -1684,7 +1698,14 @@ function live(sid){
     .on("postgres_changes", {event:"UPDATE", schema:"public", table:"pe_sessions", filter:`id=eq.${sid}`}, onSessRow)
     .on("postgres_changes", {event:"*", schema:"public", table:"pe_cards", filter:`session_id=eq.${sid}`}, onCardRow)
     .on("postgres_changes", {event:"DELETE", schema:"public", table:"pe_cards"}, onCardRow)   // 삭제는 필터가 안 먹는다
+    .on("postgres_changes", {event:"*", schema:"public", table:"pe_sess_private", filter:`session_id=eq.${sid}`}, onPrivRow)
     .subscribe();
+}
+// 총평·요약 메모 (pe_sess_private). 내가 고치는 중이거나 저장 전이면 덮지 않는다
+function onPrivRow({new:r}){
+  if (!S || S.ro || !r || r.session_id !== S.session.id) return;
+  if (!PEND.sess.has("overall") && document.activeElement !== $("#overall")) { S.session.overall = r.overall || ""; $("#overall").value = S.session.overall; grow($("#overall")); }
+  if (!memoDirty && document.activeElement !== $("#sumText")) { S.session.memo = r.memo || ""; $("#sumText").value = S.session.memo; grow($("#sumText")); }
 }
 const typing = () => { const a = document.activeElement; return !!(a && a.closest && a.closest("#cards") && a.matches("input,textarea")) || !!dragEl; };
 function softRender(){ if (typing()) needRender = true; else renderCards(); }
@@ -1698,7 +1719,7 @@ function onSessRow({new:r}){
   if (!ps.has("interviewers")) s.interviewers = r.interviewers || [];
   if (!ps.has("date") && r.date) s.date = r.date;
   if (!ps.has("meet") && document.activeElement !== $("#meetIn")) s.meet = r.meet || "";
-  if (!S.ro && !ps.has("overall") && document.activeElement !== $("#overall")) { s.overall = r.overall || ""; }
+  // 총평은 이제 pe_sess_private로 온다(onPrivRow). 세션 행의 overall은 늘 비어 있으니 보지 않는다
   const row = DB.sessions.find(x => x.id === s.id); if (row) { row.interviewers = s.interviewers; row.date = s.date; }
   renderSessionBar(); softRender(); updateTotal();
 }
@@ -1897,13 +1918,17 @@ $("#dlBtn").onclick = async () => {
    권한은 DB가 막는다: pe_members·pe_candidates·pe_sessions·pe_gichul 모두 관리자(pe_is_admin)면 읽기·쓰기 가능.
    일괄 등록·미가입 면접위원 연결만 관리자 RPC(data/pe_admin.sql)를 쓴다. */
 const ko = (a, b) => String(a).localeCompare(String(b), "ko");
-const AD = {tab:"mem", mem:[], gichul:null, memKw:"", memOff:false, aclMode:"cand", aclKw:"", aclGrp:"", aclWho:"",
+const AD = {tab:"mem", mem:[], alias:[], log:null, logKw:"", gichul:null, memKw:"", memOff:false, aclMode:"cand", aclKw:"", aclGrp:"", aclWho:"",
   bulk:{grp:"", field:"정보관리기술사", round:"", text:""}, pick:{}, rows:null, gKw:"", gRev:true, gOpen:new Set()};
 const actMembers = () => DB.members.slice().sort((a,b) => ko(a.name, b.name));
-const rpcMissing = m => /Could not find the function|does not exist/i.test(m) ? "DB 함수가 아직 없습니다. data/pe_admin.sql을 SQL Editor에서 먼저 실행하세요" : m;
+const rpcMissing = m => /Could not find the function|does not exist/i.test(m) ? "DB 함수가 아직 없습니다. data/pe_admin.sql과 sql/2026-10-19_부채정리.sql을 SQL Editor에서 먼저 실행하세요" : m;
 Object.assign(API, {
   async adminMembers(){ return must(await sb.from("pe_members").select("email,name,role,active").order("name")); },
+  // 같은 사람의 다른 주소 (표가 아직 없으면 빈 목록)
+  async adminAliases(){ const r = await sb.from("pe_alias").select("email,person,at").order("at", {ascending:false}); return r.error ? [] : r.data; },
+  async inviteLog(){ return must(await sb.from("pe_invite_log").select("id,kind,cand_id,email,by_email,at").order("at", {ascending:false}).limit(500)); },
 });
+const aliasOf = e => (AD.alias.find(a => a.email === e) || {}).person || e;
 async function refreshDB(){ DB = await call("boot", null, {quiet:true}); renderTree(); }
 
 $("#adminBtn").onclick = async () => {
@@ -1920,9 +1945,10 @@ async function adminTab(t){
   document.querySelectorAll("#adminTabs [data-tab]").forEach(b => b.setAttribute("aria-selected", b.dataset.tab === t));
   $("#memList").innerHTML = actMembers().map(m => `<option value="${esc(m.email)}">${esc(m.name)}</option>`).join("");
   try {
-    if (t === "mem") { AD.mem = await call("adminMembers"); renderMem(); }
+    if (t === "mem") { [AD.mem, AD.alias] = await Promise.all([call("adminMembers"), call("adminAliases")]); renderMem(); }
     else if (t === "acl") renderAcl();
-    else if (t === "bulk") renderBulk();
+    else if (t === "bulk") { AD.alias = await call("adminAliases"); renderBulk(); }
+    else if (t === "log") { AD.log = await call("inviteLog"); renderLog(); }
     else { if (!AD.gichul) AD.gichul = await call("gichul"); renderGichul(); }
   } catch(e){ $("#adminBody").innerHTML = `<div class="panel empty-msg">불러오지 못했습니다: ${esc(e.message)}</div>`; }
 }
@@ -1947,6 +1973,14 @@ function renderMem(){
     <div class="arow"><input type="text" id="amName" placeholder="이름" style="flex:0 1 9em"><input type="text" id="amEmail" placeholder="Google 이메일" style="flex:1 1 16em">
       <select id="amRole" aria-label="역할"><option value="member">일반</option><option value="admin">관리자</option></select><button class="btn primary" data-a="memAdd">추가</button></div>
     <p class="hint">네이버 주소로 로그인이 안 되는 면접위원은 그 사람의 Gmail로 한 줄 더 추가하세요. 내보낼 때는 삭제하지 말고 '활성'을 끕니다 (비활성은 재초대로 살아나지 않습니다).</p></div>
+  <div class="panel asec"><h3>같은 사람 연결 (여러 이메일)</h3>
+    <p class="hint">한 사람이 네이버·Gmail처럼 주소를 둘 이상 쓸 때 대표 계정 하나로 묶습니다. 묶은 주소의 면접위원 세션·초대·응시자 이메일·답변 기록이 대표 계정으로 옮겨지고, 그 주소로 로그인해도 대표 계정으로 들어옵니다. 묶은 주소는 목록에서 비활성으로 남습니다. 해제해도 이미 옮긴 기록은 대표 계정에 남습니다.</p>
+    <div class="arow"><input type="text" id="alA" list="memAll" placeholder="묶을 주소 (다른 이메일)" style="flex:1 1 16em" aria-label="묶을 주소"><span class="muted">→</span>
+      <select id="alP" aria-label="대표 계정" style="flex:1 1 16em"><option value="">대표 계정 선택</option>${act.map(m => `<option value="${esc(m.email)}">${esc(m.name)} · ${esc(m.email)}</option>`).join("")}</select>
+      <button class="btn" data-a="aliasLink">연결</button></div>
+    <datalist id="memAll">${AD.mem.filter(m => m.role !== "admin" && !AD.alias.some(a => a.email === m.email)).map(m => `<option value="${esc(m.email)}">${esc(m.name)}</option>`).join("")}</datalist>
+    ${AD.alias.length ? `<div class="tblw"><table class="at"><thead><tr><th>묶은 주소</th><th>대표 계정</th><th>연결일</th><th></th></tr></thead><tbody>${AD.alias.map(a => `<tr><td>${esc(a.email)}</td><td>${esc(nameOf(a.person))} · ${esc(a.person)}</td><td class="num">${esc(String(a.at).slice(0, 10))}</td>
+      <td><button class="btn sm ghost" data-a="aliasUnlink" data-em="${esc(a.email)}">해제</button></td></tr>`).join("")}</tbody></table></div>` : ""}</div>
   ${plans.length ? `<div class="panel asec"><h3>미가입 배정 면접위원</h3>
     <p class="hint">배정표에 이름만 있고 아직 가입 전인 면접위원입니다. 가입한 계정을 골라 연결하면 그 이름이 붙은 세션 전부의 면접위원으로 들어갑니다.</p>
     <div class="tblw"><table class="at"><thead><tr><th>배정 이름</th><th>세션</th><th>연결할 계정</th><th></th></tr></thead><tbody>${plans.map(p => {
@@ -1980,6 +2014,25 @@ const ADMIN_ACT = {
     let n;
     try { n = must(await sb.rpc("pe_admin_link_plan", {pname:p, pemail:em})); } catch(e){ throw new Error(rpcMissing(e.message)); }
     await refreshDB(); renderMem(); toast(`${p} → ${nameOf(em)}: 세션 ${n}개에 면접위원으로 넣었습니다`);
+  },
+  async aliasLink(b){
+    const a = $("#alA").value.trim().toLowerCase(), p = $("#alP").value;
+    if (!EMAIL_RE.test(a)) { $("#alA").focus(); return toast("묶을 주소를 이메일로 입력하세요"); }
+    if (!p) return toast("대표 계정을 고르세요");
+    if (a === p) return toast("같은 이메일입니다");
+    // 되돌려도 옮긴 기록은 대표 계정에 남으니 한 번 더 누르게 한다
+    if (b.dataset.armed !== a + ">" + p) { b.dataset.armed = a + ">" + p; b.textContent = `한 번 더 누르면 ${a} → ${nameOf(p)} 연결`;
+      setTimeout(() => { if (b.isConnected) { delete b.dataset.armed; b.textContent = "연결"; } }, 4000); return; }
+    let r;
+    try { r = must(await sb.rpc("pe_admin_link_alias", {palias:a, pperson:p})); } catch(e){ throw new Error(rpcMissing(e.message)); }
+    [AD.mem, AD.alias] = await Promise.all([call("adminMembers"), call("adminAliases")]); await refreshDB(); renderMem();
+    toast(`${a} → ${nameOf(p)} 연결: 세션 ${r.sessions} · 응시자 ${r.cands} · 질문 카드 ${r.cards}건 옮김`);
+  },
+  async aliasUnlink(b){
+    if (!b.dataset.armed) { b.dataset.armed = "1"; b.textContent = "한 번 더 누르면 해제"; setTimeout(() => { if (b.isConnected) { delete b.dataset.armed; b.textContent = "해제"; } }, 3000); return; }
+    try { must(await sb.rpc("pe_admin_unlink_alias", {palias:b.dataset.em})); } catch(e){ throw new Error(rpcMissing(e.message)); }
+    [AD.mem, AD.alias] = await Promise.all([call("adminMembers"), call("adminAliases")]); await refreshDB(); renderMem();
+    toast(`${b.dataset.em} 연결을 해제했습니다 (옮긴 기록은 대표 계정에 남음)`);
   },
   aclMode(b){ AD.aclMode = b.dataset.m; renderAcl(); },
   async uninv(b){
@@ -2051,6 +2104,7 @@ $("#adminBody").addEventListener("input", e => {
   if (t.id === "amKw") { AD.memKw = t.value; keepFocus("amKw", renderMem); }
   else if (t.id === "aclKw") { AD.aclKw = t.value; keepFocus("aclKw", renderAcl); }
   else if (t.id === "gKw") { AD.gKw = t.value; keepFocus("gKw", renderGichul); }
+  else if (t.id === "logKw") { AD.logKw = t.value; keepFocus("logKw", renderLog); }
   else if (t.dataset.bk) {
     // 입력이 바뀌면 이전 미리보기는 무효. 다시 미리보기해야 등록할 수 있다
     AD.bulk[t.dataset.bk] = t.value;
@@ -2133,6 +2187,23 @@ function renderAcl(){
       || `<tr><td colspan="4" class="empty-msg">${isAdm ? "관리자는 따로 표시하지 않습니다" : "볼 수 있는 응시자가 없습니다"}</td></tr>`}</tbody></table></div>`;
 }
 
+/* 초대 이력 (pe_invite_log, 가입자 전원이 읽을 수 있는 공개 기록). 최근 500건 */
+function renderLog(){
+  const KIND = {member:"앱 가입 초대", add:"열람 초대", remove:"초대 취소"};
+  const cName = id => (DB.cands.find(c => c.id === id) || DB.dir.find(c => c.id === id) || {}).name || (id ? "(삭제된 응시자)" : "");
+  const kw = AD.logKw.toLowerCase();
+  const rows = (AD.log || []).map(l => ({l, txt:[cName(l.cand_id), l.email, nameOf(l.email), l.by_email ? nameOf(l.by_email) : ""].join(" ").toLowerCase()}))
+    .filter(x => !kw || x.txt.includes(kw));
+  $("#adminBody").innerHTML = `<div class="panel asec"><div class="arow"><h3>초대 이력</h3><span class="muted" style="font-size:12px">최근 ${(AD.log || []).length}건${kw ? ` 중 ${rows.length}건` : ""}</span>
+      <input type="search" id="logKw" class="push" placeholder="응시자·사람 이름, 이메일" value="${esc(AD.logKw)}" aria-label="초대 이력 검색"></div>
+    <p class="hint">누가 누구를 초대·취소했는지 남는 기록입니다. 가입자 누구나 같은 기록을 볼 수 있습니다. 10/19 이전 기록은 처리한 사람이 비어 있을 수 있습니다.</p></div>
+    <div class="panel tblw"><table class="at"><thead><tr><th>시각</th><th>종류</th><th>응시자</th><th>대상</th><th>처리한 사람</th></tr></thead><tbody>
+    ${rows.map(({l}) => `<tr><td class="num">${esc(new Date(l.at).toLocaleString("ko-KR", {month:"2-digit", day:"2-digit", hour:"2-digit", minute:"2-digit"}))}</td>
+      <td>${esc(KIND[l.kind] || l.kind)}</td><td>${esc(cName(l.cand_id)) || `<span class="muted">-</span>`}</td>
+      <td title="${esc(l.email)}">${esc(nameOf(l.email))}</td><td>${l.by_email ? `<span title="${esc(l.by_email)}">${esc(nameOf(l.by_email))}</span>` : `<span class="muted">-</span>`}</td></tr>`).join("")
+      || `<tr><td colspan="5" class="empty-msg">기록이 없습니다</td></tr>`}</tbody></table></div>`;
+}
+
 /* 일괄 등록: 엑셀에서 [응시자 | 날짜 | 시각 | 면접위원] 열을 복사해 붙여넣는다. 면접위원은 여러 명이면 쉼표로. */
 function parseDate(s){
   const n = String(s || "").match(/\d+/g); if (!n || n.length < 2) return "";
@@ -2147,24 +2218,27 @@ function parseBulk(){
   AD.bulk.text.split(/\r?\n/).forEach((line, i) => {
     if (!line.trim()) return;
     const cells = line.includes("\t") ? line.split("\t").map(s => s.trim()) : line.trim().split(/\s+/);
-    const r = {no:i + 1, name:cells[0] || "", date:parseDate(cells[1]), time:"", ivs:[], plan:[], notes:[], amb:[]};
+    const r = {no:i + 1, name:cells[0] || "", date:parseDate(cells[1]), time:"", ivs:[], plan:[], notes:[], amb:[], byName:[]};
     let k = 2; const tm = TIME_RE.exec(cells[2] || "");
     if (tm) { r.time = `${tm[1].padStart(2, "0")}:${tm[2]}`; k = 3; }
     if (!r.date && /날짜|일자|이름|응시자/.test(line)) return;     // 머리글 줄
     if (!r.name) r.err = "응시자 이름 없음";
     else if (!r.date) r.err = `날짜를 못 읽음: ${cells[1] || "(빈칸)"}`;
     cells.slice(k).join(",").split(/[,;/·]+/).map(s => s.trim()).filter(Boolean).forEach(tok => {
+      // 이메일이 있으면 이메일로 맞춘다("홍길동 <a@b.com>"도 됨). 같은 사람의 다른 주소는 대표 계정으로
       if (tok.includes("@")) {
-        const em = tok.toLowerCase();
+        const em = aliasOf(((tok.match(/[^\s<>()]+@[^\s<>()]+/) || [tok])[0]).toLowerCase());
         if (DB.members.some(m => m.email === em)) r.ivs.push(em); else r.err = r.err || `면접위원 목록에 없는 이메일: ${tok}`;
         return;
       }
+      // 이름만 있으면 같은 이름의 가입자 한 명에 넣되, 동명이인일 수 있으니 미리보기에 이메일을 드러낸다
       const hits = DB.members.filter(m => m.name === tok);
-      if (hits.length === 1) r.ivs.push(hits[0].email);
+      if (hits.length === 1) { r.ivs.push(hits[0].email); r.byName.push(`${tok}=${hits[0].email}`); }
       else if (hits.length > 1) { if (AD.pick[tok]) r.ivs.push(AD.pick[tok]); else { r.amb.push(tok); r.err = r.err || `${tok}: 같은 이름 계정이 ${hits.length}개, 위에서 고르세요`; } }
       else r.plan.push(tok);
     });
     r.ivs = [...new Set(r.ivs)];
+    if (r.byName.length) r.notes.push(`이름으로 찾음: ${r.byName.join(", ")} (다른 사람이면 이메일로 적으세요)`);
     if (r.plan.length) r.notes.push(`미가입 배정: ${r.plan.join(", ")}`);
     if (r.plan.length > 1) r.notes.push("미가입이 2명 이상이면 나중에 연결 버튼이 안 맞습니다");
     const c = DB.cands.find(x => x.name === r.name && (x.grp || "") === grp);
@@ -2182,7 +2256,7 @@ function renderBulk(){
   const nNew = rows ? rows.filter(r => !r.err && !r.skip).length : 0, nErr = rows ? rows.filter(r => r.err).length : 0;
   const nCand = rows ? new Set(rows.filter(r => !r.err && !r.skip && r.isNew).map(r => r.name)).size : 0;
   $("#adminBody").innerHTML = `<div class="panel asec"><h3>응시자·면접 일정 일괄 등록</h3>
-    <p class="hint">엑셀에서 <b>응시자 | 날짜 | 시각 | 면접위원</b> 순서의 열을 복사해 붙여넣으세요. 한 줄이 세션 하나입니다. 시각은 빼도 되고, 면접위원이 여러 명이면 쉼표로 구분합니다. 면접위원은 면접위원 이름이나 이메일로 적고, 가입 전인 이름은 배정 이름으로만 남았다가 면접위원 관리 탭에서 연결합니다. 같은 그룹의 같은 이름 응시자는 기존 응시자에 세션만 붙이고, 이미 있는 날짜·시각은 건너뜁니다.</p>
+    <p class="hint">엑셀에서 <b>응시자 | 날짜 | 시각 | 면접위원</b> 순서의 열을 복사해 붙여넣으세요. 한 줄이 세션 하나입니다. 시각은 빼도 되고, 면접위원이 여러 명이면 쉼표로 구분합니다. 면접위원은 이메일로 적는 것이 가장 정확합니다. 이름만 적으면 같은 이름의 가입자에 넣고 미리보기에 그 이메일을 보여 줍니다. 가입 전인 이름은 배정 이름으로만 남았다가 면접위원 관리 탭에서 연결합니다. 같은 그룹의 같은 이름 응시자는 기존 응시자에 세션만 붙이고, 이미 있는 날짜·시각은 건너뜁니다.</p>
     <div class="form2" style="padding:0;grid-template-columns:auto minmax(0,22em);justify-content:start">
       <label for="bkGrp">그룹</label><input type="text" id="bkGrp" data-bk="grp" list="bkGrps" value="${esc(b.grp)}" placeholder="예: 140재기회"><datalist id="bkGrps">${grps.map(g => `<option value="${esc(g)}">`).join("")}</datalist>
       <label for="bkField">종목</label><select id="bkField" data-bk="field">${["정보관리기술사", "컴퓨터시스템응용기술사", "정보통신기술사", "기타"].map(f => `<option ${f === b.field ? "selected" : ""}>${f}</option>`).join("")}</select>
