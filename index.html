@@ -186,6 +186,17 @@ select,input[type=text],input[type=search]{background:var(--sheet);border:1px so
 .qedit{border:0;background:transparent;font-weight:500;padding:0;flex:1 1 20ch}
 .overall{padding:12px 14px;display:flex;flex-direction:column;gap:6px;margin-top:6px}
 .overall textarea{width:100%;border:1px solid var(--rule);background:var(--paper);border-radius:4px;padding:8px;resize:none;overflow:hidden;min-height:80px}
+/* 채점 (시범) */
+.scorebox{padding:12px 14px;display:flex;flex-direction:column;gap:8px;margin-top:6px;font-size:13px}
+.scorebox .srow{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.scorebox input{border:1px solid var(--rule);background:var(--paper);border-radius:4px;padding:5px 8px}
+.scorebox #scoreIn{width:6em}
+.scorebox #scoreCm{flex:1 1 20ch}
+.scorebox table{border-collapse:collapse;width:100%}
+.scorebox th,.scorebox td{border-top:1px solid var(--rule);padding:4px 6px;text-align:left;vertical-align:top}
+.scorebox td.n{text-align:right;white-space:nowrap}
+.scorebox .big{font-size:15px;font-weight:600}
+.room.ro .scorebox{display:none}
 
 /* 모달 */
 dialog{border:1px solid var(--rule);border-radius:8px;background:var(--sheet);color:var(--ink);padding:0;width:min(880px,calc(100% - 32px));max-height:calc(100% - 48px)}
@@ -423,6 +434,7 @@ textarea.paste{width:100%;min-height:150px;font-family:var(--font-num);font-size
           <span class="label">총평</span>
           <textarea id="overall" placeholder="전체 인상, 강점, 보완점"></textarea>
         </div>
+        <div class="panel scorebox" id="scoreBox" hidden></div>
       </section>
     </div>
 
@@ -658,8 +670,11 @@ const API = {
     ])).map(must);
     const me = mem.find(m => m.email === ME && m.active);
     if (!me) throw new Error("NOT_MEMBER:" + ME);
+    // 채점(시범)은 관리자 + pe_beta 명단만. 표가 아직 없으면 관리자만
+    let beta = me.role === "admin";
+    if (!beta) { const r = await sb.from("pe_beta").select("email").eq("email", ME).maybeSingle(); beta = !r.error && !!r.data; }
     return {
-      me: {email:ME, name:me.name || ME.split("@")[0], admin:me.role === "admin"},
+      me: {email:ME, name:me.name || ME.split("@")[0], admin:me.role === "admin", beta},
       admins: mem.filter(m => m.active && m.role === "admin").map(m => m.email),
       members: mem.filter(m => m.active).map(m => ({email:m.email, name:m.name || m.email.split("@")[0]})),
       cands: cands.map(c => ({id:c.id, name:c.name, field:c.field, round:c.round, email:c.email, memo:c.memo, hasImg:!!c.img_path, imgPath:c.img_path, createdBy:c.created_by, invited:c.invited || [], grp:c.grp || "", personal:!!c.personal, quick:!!c.quick, groupId:c.group_id || ""})),
@@ -785,6 +800,21 @@ const API = {
   async studyDelete({id}){
     must(await sb.rpc("pe_group_delete", {gid:id}));
     return {boot:await API.boot()};
+  },
+  // 채점 (pe_scores). RLS가 내가 볼 수 있는 행만 준다: 내가 매긴 점수 / 내가 응시자 본인(종료 후) / 관리자
+  async scores({ids}){
+    if (!ids.length) return [];
+    return must(await sb.from("pe_scores").select("session_id,email,score,comment,updated_at").in("session_id", ids));
+  },
+  async saveScore({sid, score, comment}){
+    must(await sb.from("pe_scores").upsert({session_id:sid, email:ME, score, comment, updated_at:new Date().toISOString()}, {onConflict:"session_id,email"}));
+  },
+  async delScore({sid}){
+    must(await sb.from("pe_scores").delete().eq("session_id", sid).eq("email", ME));
+  },
+  // 백분위: 응시자 본인·관리자만. 남의 점수·이름은 안 온다 ({n, pct(상위 %, 10% 단위) | null, why})
+  async scorePct({candId}){
+    return must(await sb.rpc("pe_score_pct", {cid:candId}));
   },
   async gichul(){
     return must(await sb.from("pe_gichul").select("*").order("freq", {ascending:false}).order("id")).map(g => ({
@@ -1057,8 +1087,67 @@ async function openSession(id){
   live(id);
   $("#blank").hidden = true; $("#room").hidden = false; $("#sessTools").hidden = false;
   renderTree(); renderCand(); renderSessionBar(); renderCards();
-  loadImage();
+  loadImage(); renderScores();
 }
+
+/* ---------- 채점 (시범: 관리자·pe_beta) ---------- */
+// 면접위원: 이 세션에 내 점수 입력. 응시자 본인·관리자: 세션별 점수·누적 평균·백분위.
+// 다른 면접위원 점수는 DB가 안 내준다(앞 점수에 끌려가지 않게)
+const SCORE_HEAD = `<span class="label">채점 (시범) · 점수는 채점한 면접위원 본인, 응시자 본인(면접 종료 후), 관리자만 봅니다</span>`;
+const avgOf = xs => xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null;
+const f1 = v => v == null ? "-" : (Math.round(v * 10) / 10).toFixed(1);
+async function renderScores(){
+  const box = $("#scoreBox");
+  if (!S || S.ro || !DB.me.beta) { box.hidden = true; return; }
+  const s = S.session, sid = s.id, c = cand() || {}, me = DB.me.email;
+  const scorer = s.interviewers.includes(me);
+  const owner = DB.me.admin || (!!c.email && c.email === me);
+  if (!scorer && !owner) { box.hidden = true; return; }
+  box.hidden = false; box.innerHTML = SCORE_HEAD + `<div class="muted">불러오는 중...</div>`;
+  const sess = owner ? DB.sessions.filter(x => x.candId === c.id).sort((a, b) => sKey(a).localeCompare(sKey(b))) : [DB.sessions.find(x => x.id === sid) || s];
+  let rows, pct = null;
+  try {
+    [rows, pct] = await Promise.all([
+      call("scores", {ids:sess.map(x => x.id)}, {quiet:true}),
+      owner ? call("scorePct", {candId:c.id}, {quiet:true}).catch(() => null) : null,
+    ]);
+  } catch(e){ if (S && S.session.id === sid) box.innerHTML = SCORE_HEAD + `<div class="muted">점수를 불러오지 못했습니다: ${esc(e.message)}</div>`; return; }
+  if (!S || S.session.id !== sid) return;
+  const by = {}; rows.forEach(r => (by[r.session_id] = by[r.session_id] || []).push(r));
+  let h = SCORE_HEAD;
+  if (scorer) {
+    const mine = (by[sid] || []).find(r => r.email === me);
+    h += `<div class="srow"><b>내 점수</b><input type="number" id="scoreIn" min="0" max="100" step="1" inputmode="numeric" placeholder="0~100" value="${mine ? mine.score : ""}">`
+      + `<input id="scoreCm" maxlength="500" placeholder="한 줄 코멘트 (선택)" value="${esc(mine ? mine.comment : "")}">`
+      + `<button class="btn sm primary" data-score="save">저장</button>${mine ? `<button class="btn sm ghost" data-score="del">지우기</button>` : ""}`
+      + `<span class="muted">${mine ? `저장됨 ${esc(String(mine.updated_at).slice(5, 16).replace("T", " "))}` : "면접위원마다 100점 만점, 평균 60점 이상이 합격선"}</span></div>`;
+  }
+  if (owner) {
+    const sAvg = sess.map(x => ({x, rs:by[x.id] || []})).filter(o => o.rs.length).map(o => ({...o, a:avgOf(o.rs.map(r => r.score))}));
+    const total = avgOf(sAvg.map(o => o.a));
+    const pl = !pct ? "" : pct.pct != null ? `현재 회차 응시자 ${pct.n}명 중 <b>상위 ${pct.pct}%</b>`
+      : pct.why === "few" ? `비교할 응시자가 5명 이상 모이면 백분위를 보여 줍니다 (지금 ${pct.n}명)` : "면접이 종료된 세션에 점수가 생기면 백분위를 계산합니다";
+    h += `<div class="srow"><span class="big">누적 평균 ${f1(total)}점</span><span class="muted">점수 있는 세션 ${sAvg.length}회${pl ? " · " : ""}${pl}</span></div>`;
+    if (sAvg.length) h += `<table><tr><th>세션</th><th>면접위원별 점수</th><th class="n">평균</th></tr>`
+      + sAvg.map(o => `<tr${o.x.id === sid ? ` style="font-weight:600"` : ""}><td>${esc(sWhen(o.x))}</td><td>${o.rs.map(r => `${esc(nameOf(r.email))} ${r.score}${r.comment ? ` <span class="muted">(${esc(r.comment)})</span>` : ""}`).join("<br>")}</td><td class="n">${f1(o.a)}</td></tr>`).join("")
+      + `</table>`;
+    if (!sAvg.length) h += `<div class="muted">아직 점수가 없습니다.</div>`;
+    h += `<div class="muted">백분위는 면접이 종료된 세션의 세션별 평균을 다시 평균 내어 비교합니다. 다른 응시자의 점수와 이름은 보이지 않습니다.</div>`;
+  }
+  box.innerHTML = h;
+}
+async function saveScore(){
+  const v = $("#scoreIn").value.trim();
+  if (!/^\d{1,3}$/.test(v) || +v > 100) return toast("점수는 0~100 사이 정수로 입력하세요");
+  try { await call("saveScore", {sid:S.session.id, score:+v, comment:$("#scoreCm").value.trim()}); toast("점수를 저장했습니다"); renderScores(); }
+  catch(e){ toast("점수를 저장하지 못했습니다: " + e.message); }
+}
+$("#scoreBox").addEventListener("click", async e => {
+  const b = e.target.closest("[data-score]"); if (!b || !S) return;
+  if (b.dataset.score === "save") return saveScore();
+  try { await call("delScore", {sid:S.session.id}); toast("점수를 지웠습니다"); renderScores(); } catch(err){ toast(err.message); }
+});
+$("#scoreBox").addEventListener("keydown", e => { if (e.key === "Enter" && e.target.matches("input") && !e.isComposing) { e.preventDefault(); saveScore(); } });
 
 /* ---------- 응시자 ---------- */
 function renderCand(){
