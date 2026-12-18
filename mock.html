@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>기술사 면접실 · 채점 시나리오 목업</title>
+<style>
+:root{--ink:#1d2430;--muted:#6b7380;--rule:#d8dde4;--paper:#f6f7f9;--sheet:#fff;--accent:#2f5bd3;--warn:#b4541b}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.55 system-ui,"Malgun Gothic",sans-serif;color:var(--ink);background:var(--paper)}
+header{padding:12px 20px;background:var(--sheet);border-bottom:1px solid var(--rule);display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+header h1{font-size:16px;margin:0}
+.tag{font-size:12px;padding:2px 8px;border-radius:10px;background:#fff3e8;color:var(--warn);border:1px solid #f1c9a8}
+.clock{font-weight:700;font-size:15px}
+main{display:grid;grid-template-columns:250px 1fr 340px;gap:14px;padding:14px 20px;align-items:start}
+@media (max-width:1050px){main{grid-template-columns:1fr}}
+.panel{background:var(--sheet);border:1px solid var(--rule);border-radius:6px;padding:12px 14px}
+.panel h2{font-size:13px;margin:0 0 8px;color:var(--muted);font-weight:600}
+.btn{border:1px solid var(--rule);background:var(--sheet);border-radius:4px;padding:4px 10px;cursor:pointer;font:inherit;font-size:13px}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+select,input{font:inherit;border:1px solid var(--rule);border-radius:4px;padding:4px 8px;background:var(--sheet)}
+.list button{display:block;width:100%;text-align:left;border:0;background:none;padding:6px 8px;border-radius:4px;cursor:pointer;font:inherit}
+.list button[aria-pressed=true]{background:#e8eefc;font-weight:600}
+.muted{color:var(--muted);font-size:12px}
+.sess{border-top:1px solid var(--rule);padding:10px 0}
+.sess:first-of-type{border-top:0}
+.row{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:4px 0}
+.chip{font-size:12px;padding:1px 7px;border-radius:9px;background:var(--paper);border:1px solid var(--rule)}
+.chip.end{background:#e9f6ec;border-color:#bfe3c8}
+.chip.live{background:#fff3e8;border-color:#f1c9a8;color:var(--warn)}
+.hidden-note{color:var(--warn);font-size:12px}
+table{border-collapse:collapse;width:100%;font-size:13px}
+td,th{border-top:1px solid var(--rule);padding:4px 6px;text-align:left;vertical-align:top}
+.big{font-size:18px;font-weight:700}
+.pct{font-size:15px}
+.log{font-size:12px;max-height:240px;overflow:auto;white-space:pre-wrap}
+.steps li{margin:3px 0}
+</style>
+</head>
+<body>
+<header>
+  <h1>기술사 면접실 · 채점 시나리오 목업</h1>
+  <span class="tag">가상 데이터 · 저장 안 됨 · 운영 DB와 무관</span>
+  <span class="clock" id="clock"></span>
+  <label>보는 사람 <select id="who"></select></label>
+  <button class="btn" id="tick">같은 날: 다른 응시자들 면접 종료·점수</button>
+  <button class="btn primary" id="midnight">자정 넘기기 (고정)</button>
+  <button class="btn" id="reset">처음으로</button>
+</header>
+<main>
+  <section class="panel">
+    <h2>응시자</h2>
+    <div class="list" id="cands"></div>
+    <h2 style="margin-top:14px">시나리오 순서 제안</h2>
+    <ol class="steps muted">
+      <li>면접위원 갑으로 A의 진행 중 세션에 점수 입력 → 을의 점수는 안 보임</li>
+      <li>응시자 A로 보기 → 종료 전 세션 점수는 가려짐, 동의 전이라 백분위 없음</li>
+      <li>A가 비교 동의 (철회 불가 확인 창)</li>
+      <li>갑이 A 면접 종료 → A는 오늘 자정까지 실시간</li>
+      <li>"같은 날" 버튼 → A의 실시간 백분위가 바뀜</li>
+      <li>"자정 넘기기" → 고정. 다시 "같은 날" 눌러도 A는 그대로</li>
+      <li>G(139회)는 그룹 미지정 → 관리자가 그룹 지정하면 비교에 들어감</li>
+      <li>관리자가 A 철회 처리 → A 고정값 삭제</li>
+    </ol>
+  </section>
+  <section class="panel" id="center"></section>
+  <section class="panel" id="side"></section>
+</main>
+<script>
+/* 규칙은 sql/2026-12-17_채점_백분위.sql + 2026-12-17_채점_동의_스냅샷.sql 과 같게 흉내 낸다 */
+const $ = q => document.querySelector(q);
+const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const IVS = ["면접위원 갑", "면접위원 을", "면접위원 병", "면접위원 정"];
+const ROUND = {"가상응시자 A":"141", "가상응시자 B":"141", "가상응시자 C":"141", "가상응시자 D":"140", "가상응시자 E":"140", "가상응시자 F":"141", "가상응시자 G":"139"};
+const CANDS = Object.keys(ROUND);
+let st;
+function seed(){
+  const sessions = [], scores = {};
+  const base = [70, 76, 66, 62, 58, 55, 64];
+  // 1일차·2일차는 이미 종료, 3일차(오늘) 세션은 진행 중
+  CANDS.forEach((c, i) => {
+    for (let k = 0; k < 3; k++) {
+      const id = `s${i}_${k}`, ivs = [IVS[(i + k) % 4], IVS[(i + k + 1) % 4]];
+      sessions.push({id, cand:c, date:k + 1, ivs, endedDay:k < 2 ? k + 1 : null});
+      if (k < 2) ivs.forEach((v, j) => scores[id + "|" + v] = {score:Math.min(100, base[i] + k * 3 + (j ? -2 : 2)), comment:""});
+    }
+  });
+  st = {day:3, sessions, scores, cohort:{"141":"141회 면접", "140":"141회 면접"},
+    consent:{"가상응시자 B":1, "가상응시자 C":1, "가상응시자 D":2, "가상응시자 E":2, "가상응시자 F":2},   // 응시자 → 동의한 날
+    snaps:[], log:[], cur:CANDS[0]};
+  // 지난 이틀의 자정 고정은 이미 돌았다고 친다
+  [1, 2].forEach(d => snapDaily(d, true));
+  note("초기: 7명 × 세션 3개(오늘 세션은 진행 중). A·G 미동의, G는 139회라 그룹 미지정");
+}
+const note = m => st.log.unshift(`[${st.day}일차] ${m}`);
+const who = () => $("#who").value;
+const isAdmin = () => who() === "관리자";
+const avg = xs => xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null;
+const f1 = v => v == null ? "-" : (Math.round(v * 10) / 10).toFixed(1);
+const rowsOf = sid => Object.entries(st.scores).filter(([k]) => k.startsWith(sid + "|")).map(([k, v]) => ({iv:k.split("|")[1], ...v}));
+const groupOf = c => st.cohort[ROUND[c]] || null;
+// pe_scores_read + pe_scores_sealed
+function canSee(s, iv){
+  const w = who();
+  return w === "관리자" || w === iv || (w === s.cand && s.endedDay != null);
+}
+// pe_score_calc: 같은 그룹 · 동의자 · 종료 세션 · 세션 평균의 평균 · 1 + 나보다 높은 수 · 5명 미만 숨김
+function calc(c){
+  const g = groupOf(c); if (!g) return {why:"nocohort"};
+  const pool = Object.keys(st.consent).filter(x => groupOf(x) === g).map(x => {
+    const sa = st.sessions.filter(s => s.cand === x && s.endedDay != null).map(s => avg(rowsOf(s.id).map(r => r.score))).filter(v => v != null);
+    return {c:x, a:avg(sa), k:sa.length};
+  }).filter(x => x.a != null);
+  const me = pool.find(x => x.c === c), n = pool.length;
+  if (!me) return {why:"none", cohort:g, n};
+  const rk = 1 + pool.filter(x => x.a > me.a).length;
+  return {cohort:g, n, avg:me.a, sessions:me.k, pct:n >= 5 ? Math.min(100, Math.ceil(rk * 100 / n / 10) * 10) : null};
+}
+const activeOn = (c, d) => st.consent[c] === d || st.sessions.some(s => s.cand === c && s.endedDay === d && rowsOf(s.id).length);
+// pe_score_view
+function view(c){
+  if (!st.consent[c]) return {consent:false};
+  if (activeOn(c, st.day)) return {consent:true, mode:"live", ...calc(c)};
+  const sn = st.snaps.filter(x => x.cand === c).slice(-1)[0];
+  return sn ? {consent:true, mode:"snap", ...sn} : {consent:true, mode:"wait"};
+}
+// pe_score_snap_daily (자정)
+function snapDaily(d, quiet){
+  let k = 0;
+  Object.keys(st.consent).filter(c => activeOn(c, d)).forEach(c => {
+    const r = calc(c); if (r.why) return;
+    st.snaps = st.snaps.filter(x => !(x.cand === c && x.day === d));
+    st.snaps.push({cand:c, day:d, ...r}); k++;
+  });
+  if (!quiet) note(`자정 고정: ${d}일차에 면접 종료·동의한 ${k}명 값을 고정`);
+}
+
+function pctLine(c, self){
+  const v = view(c);
+  if (!v.consent) return self ? "비교에 동의하면 같은 그룹 응시자 중 몇 %인지 보입니다" : "동의 안 함";
+  if (v.mode === "wait") return "동의함 · 다음에 면접을 종료한 날부터 보입니다";
+  if (v.why === "nocohort") return "회차에 비교 그룹이 지정되지 않음";
+  if (v.why === "none") return `${v.cohort} · 종료된 세션 점수가 생기면 계산`;
+  const head = v.pct == null ? `${v.cohort} · 동의자 ${v.n}명이라 숨김(5명 이상부터)` : `<b class="pct">${v.cohort} 총 ${v.n}명 중 상위 ${v.pct}%</b>`;
+  return head + (v.mode === "live" ? ` <span class="chip live">오늘 자정까지 실시간</span>` : ` <span class="chip">${v.day}일차 자정 고정값 · 그때 평균 ${f1(v.avg)}</span>`);
+}
+
+function render(){
+  $("#clock").textContent = `지금: ${st.day}일차`;
+  const w = who(), cands = isAdmin() || IVS.includes(w) ? CANDS : [w];
+  if (!cands.includes(st.cur)) st.cur = cands[0];
+  $("#cands").innerHTML = cands.map(c => `<button data-c="${esc(c)}" aria-pressed="${c === st.cur}">${esc(c)} <span class="muted">${ROUND[c]}회${st.consent[c] ? " · 동의" : ""}</span></button>`).join("");
+  const c = st.cur, mine = st.sessions.filter(s => s.cand === c);
+  let h = `<h2>${esc(c)} (${ROUND[c]}회) · 세션별 점수 · 지금 ${esc(w)}로 보는 중</h2>`;
+  mine.forEach(s => {
+    const rs = rowsOf(s.id), vis = rs.filter(r => canSee(s, r.iv)), hid = rs.length - vis.length;
+    h += `<div class="sess"><div class="row"><b>${s.date}일차 모의면접</b> <span class="chip ${s.endedDay ? "end" : ""}">${s.endedDay ? s.endedDay + "일차 종료" : "진행 중"}</span>
+      <span class="muted">면접위원: ${s.ivs.join(", ")}</span>${!s.endedDay && (isAdmin() || s.ivs.includes(w)) ? ` <button class="btn" data-end="${s.id}">면접 종료</button>` : ""}</div>`;
+    if (s.ivs.includes(w)) {
+      const m = st.scores[s.id + "|" + w];
+      h += `<div class="row">내 점수 <input type="number" min="0" max="100" style="width:6em" id="in_${s.id}" value="${m ? m.score : ""}"> <input placeholder="한 줄 코멘트" id="cm_${s.id}" value="${esc(m ? m.comment : "")}"> <button class="btn primary" data-save="${s.id}">저장</button></div>`;
+    }
+    h += vis.length ? `<table>${vis.map(r => `<tr><td>${esc(r.iv)}</td><td>${r.score}점</td><td class="muted">${esc(r.comment)}</td></tr>`).join("")}</table>` : `<div class="muted">보이는 점수 없음</div>`;
+    if (hid) h += `<div class="hidden-note">점수 ${hid}건은 이 사람에게 가려짐 (${w === s.cand ? "면접 종료 전" : "다른 면접위원 점수"})</div>`;
+    h += `</div>`;
+  });
+  if (!isAdmin() && w !== c) h += `<p class="muted">누적 평균·백분위는 응시자 본인과 관리자만 봅니다.</p>`;
+  $("#center").innerHTML = h;
+
+  let r = "";
+  if (isAdmin() || w === c) {
+    const sa = mine.map(s => avg(rowsOf(s.id).filter(x => canSee(s, x.iv)).map(x => x.score))).filter(a => a != null);
+    r += `<h2>누적 · 백분위</h2><div class="big">누적 평균 ${f1(avg(sa))}점</div><div class="muted">점수 있는 세션 ${sa.length}회 (내 점수는 늘 실시간)</div>`;
+    r += `<p><b>백분위</b> ${pctLine(c, w === c)}</p>`;
+    if (w === c && !st.consent[c]) r += `<label class="row"><input type="checkbox" id="consent"> 내 점수를 이름 없이 같은 그룹 비교에 넣고 백분위를 받겠습니다</label>`;
+    if (w === c && st.consent[c]) r += `<div class="muted">비교에 동의함 (${st.consent[c]}일차) · 철회는 관리자에게 이메일로 요청</div>`;
+    if (isAdmin() && st.consent[c]) r += `<button class="btn" id="withdraw">철회 요청 처리 (관리자)</button>`;
+  }
+  if (isAdmin()) {
+    const rounds = [...new Set(Object.values(ROUND))].sort().reverse();
+    r += `<h2 style="margin-top:14px">비교 그룹 (관리자 › 회차 보관 탭)</h2><table>${rounds.map(x => `<tr><td>${x}회</td><td><input data-cr="${x}" value="${esc(st.cohort[x] || "")}" placeholder="그룹 없음" style="width:9em"> <button class="btn" data-cs="${x}">저장</button></td></tr>`).join("")}</table>
+      <h2 style="margin-top:14px">전원 현재 백분위 (관리자만)</h2><table><tr><th>응시자</th><th>보이는 값</th></tr>${CANDS.map(x => `<tr><td>${esc(x)}</td><td>${pctLine(x, false)}</td></tr>`).join("")}</table>`;
+  }
+  r += `<h2 style="margin-top:14px">기록</h2><div class="log">${esc(st.log.join("\n"))}</div>`;
+  $("#side").innerHTML = r;
+}
+
+$("#who").innerHTML = ["관리자", ...IVS, ...CANDS].map(x => `<option>${x}</option>`).join("");
+document.addEventListener("click", e => {
+  const t = e.target;
+  if (t.dataset.c) { st.cur = t.dataset.c; render(); }
+  else if (t.dataset.save) {
+    const sid = t.dataset.save, v = $("#in_" + sid).value.trim();
+    if (!/^\d{1,3}$/.test(v) || +v > 100) return alert("점수는 0~100 사이 정수로 입력하세요");
+    st.scores[sid + "|" + who()] = {score:+v, comment:$("#cm_" + sid).value.trim()};
+    note(`${who()} → ${sid} ${v}점`); render();
+  }
+  else if (t.dataset.end) { const s = st.sessions.find(x => x.id === t.dataset.end); s.endedDay = st.day; note(`${s.cand} ${s.date}일차 면접 종료`); render(); }
+  else if (t.dataset.cs) { const x = t.dataset.cs, g = document.querySelector(`[data-cr="${x}"]`).value.trim(); if (g) st.cohort[x] = g; else delete st.cohort[x]; note(`그룹 지정: ${x}회 → ${g || "없음"}`); render(); }
+  else if (t.id === "consent") {
+    if (!t.checked) return;
+    const ok = confirm("비교 동의\n\n동의하면 내 점수가 이름 없이 같은 비교 그룹 응시자들의 백분위 계산에 들어가고, 나도 '총 N명 중 상위 x%'를 받습니다.\n\n⚠ 앱에서는 동의를 철회할 수 없습니다. 철회가 필요하면 관리자에게 이메일로 요청해야 합니다.\n\n동의할까요?");
+    if (!ok) { t.checked = false; return; }
+    st.consent[who()] = st.day; note(`${who()} 비교 동의 → 오늘 자정까지 실시간`); render();
+  }
+  else if (t.id === "withdraw") { delete st.consent[st.cur]; st.snaps = st.snaps.filter(x => x.cand !== st.cur); note(`관리자: ${st.cur} 철회 처리 → 비교군 제외, 고정값 삭제`); render(); }
+  else if (t.id === "tick") {
+    // 오늘 진행 중이던 다른 응시자 세션을 끝내고 점수를 넣는다
+    let k = 0;
+    st.sessions.filter(s => !s.endedDay && s.cand !== st.cur).slice(0, 2).forEach(s => { s.endedDay = st.day; k++; s.ivs.forEach(v => st.scores[s.id + "|" + v] = {score:45 + Math.floor(Math.random() * 50), comment:""}); });
+    note(k ? `같은 날: 다른 응시자 ${k}명 면접 종료·점수 입력` : "같은 날: 더 끝낼 세션이 없음 (자정을 넘기면 새 세션이 생김)"); render();
+  }
+  else if (t.id === "midnight") {
+    snapDaily(st.day);
+    st.day++;
+    // 다음 날 새 세션 하나씩
+    CANDS.forEach((c, i) => st.sessions.push({id:`s${i}_${st.day}`, cand:c, date:st.day, ivs:[IVS[(i + st.day) % 4], IVS[(i + st.day + 1) % 4]], endedDay:null}));
+    note(`${st.day}일차 시작 · 응시자마다 새 세션`); render();
+  }
+  else if (t.id === "reset") { seed(); render(); }
+});
+$("#who").onchange = render;
+seed(); render();
+</script>
+</body>
+</html>

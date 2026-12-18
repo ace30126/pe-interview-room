@@ -812,9 +812,20 @@ const API = {
   async delScore({sid}){
     must(await sb.from("pe_scores").delete().eq("session_id", sid).eq("email", ME));
   },
-  // 백분위: 응시자 본인·관리자만. 남의 점수·이름은 안 온다 ({n, pct(상위 %, 10% 단위) | null, why})
-  async scorePct({candId}){
-    return must(await sb.rpc("pe_score_pct", {cid:candId}));
+  // 백분위 (응시자 본인·관리자만). 면접 종료한 날·동의한 날은 자정까지 실시간(mode live), 그 뒤엔 그날 자정 고정값(mode snap)
+  // {consent, mode: live|snap|wait, cohort, n, pct(상위 %, n<5면 null), avg, sessions, day, why: nocohort|none}
+  async scoreCmp({candId}){
+    return must(await sb.rpc("pe_score_view", {cid:candId}));
+  },
+  // 동의는 켜기만 된다. 철회는 관리자에게 이메일 요청 → pe_admin_score_withdraw
+  async setConsent({candId}){
+    must(await sb.rpc("pe_score_consent_set", {cid:candId, agree:true}));
+  },
+  async withdrawConsent({candId}){
+    must(await sb.rpc("pe_admin_score_withdraw", {cid:candId}));
+  },
+  async cohorts(){
+    return must(await sb.from("pe_score_cohort").select("round,cohort").order("round"));
   },
   async gichul(){
     return must(await sb.from("pe_gichul").select("*").order("freq", {ascending:false}).order("id")).map(g => ({
@@ -1105,11 +1116,11 @@ async function renderScores(){
   if (!scorer && !owner) { box.hidden = true; return; }
   box.hidden = false; box.innerHTML = SCORE_HEAD + `<div class="muted">불러오는 중...</div>`;
   const sess = owner ? DB.sessions.filter(x => x.candId === c.id).sort((a, b) => sKey(a).localeCompare(sKey(b))) : [DB.sessions.find(x => x.id === sid) || s];
-  let rows, pct = null;
+  let rows, cmp = null;
   try {
-    [rows, pct] = await Promise.all([
+    [rows, cmp] = await Promise.all([
       call("scores", {ids:sess.map(x => x.id)}, {quiet:true}),
-      owner ? call("scorePct", {candId:c.id}, {quiet:true}).catch(() => null) : null,
+      owner ? call("scoreCmp", {candId:c.id}, {quiet:true}).catch(() => null) : null,
     ]);
   } catch(e){ if (S && S.session.id === sid) box.innerHTML = SCORE_HEAD + `<div class="muted">점수를 불러오지 못했습니다: ${esc(e.message)}</div>`; return; }
   if (!S || S.session.id !== sid) return;
@@ -1125,14 +1136,28 @@ async function renderScores(){
   if (owner) {
     const sAvg = sess.map(x => ({x, rs:by[x.id] || []})).filter(o => o.rs.length).map(o => ({...o, a:avgOf(o.rs.map(r => r.score))}));
     const total = avgOf(sAvg.map(o => o.a));
-    const pl = !pct ? "" : pct.pct != null ? `현재 회차 응시자 ${pct.n}명 중 <b>상위 ${pct.pct}%</b>`
-      : pct.why === "few" ? `비교할 응시자가 5명 이상 모이면 백분위를 보여 줍니다 (지금 ${pct.n}명)` : "면접이 종료된 세션에 점수가 생기면 백분위를 계산합니다";
-    h += `<div class="srow"><span class="big">누적 평균 ${f1(total)}점</span><span class="muted">점수 있는 세션 ${sAvg.length}회${pl ? " · " : ""}${pl}</span></div>`;
+    h += `<div class="srow"><span class="big">누적 평균 ${f1(total)}점</span><span class="muted">점수 있는 세션 ${sAvg.length}회</span></div>`;
+    // 백분위: 같은 비교 그룹의 동의자끼리. 면접 종료한 날(동의한 날)은 자정까지 실시간, 자정에 고정
+    const self = !!c.email && c.email === me, v = cmp || {};
+    const pl = !cmp ? "백분위를 불러오지 못했습니다"
+      : !v.consent ? (self ? "비교에 동의하면 같은 그룹 응시자 중 몇 %인지 보입니다" : "응시자가 비교에 동의하지 않았습니다")
+      : v.mode === "wait" ? "동의함 · 다음에 면접을 종료한 날부터 보입니다"
+      : v.why === "nocohort" ? "이 응시자의 회차에 비교 그룹이 지정되지 않았습니다 (관리자 페이지 › 회차 보관)"
+      : v.why === "none" ? `${esc(v.cohort)} · 면접이 종료된 세션에 점수가 생기면 계산합니다`
+      : v.pct == null ? `${esc(v.cohort)} · 동의한 응시자가 ${v.n}명이라 백분위를 숨겼습니다 (5명 이상부터)`
+      : `<b>${esc(v.cohort)} 총 ${v.n}명 중 상위 ${v.pct}%</b>`;
+    const tail = !v.consent || v.why || v.mode === "wait" ? ""
+      : v.mode === "live" ? " · 오늘 자정까지 실시간으로 바뀌고 자정에 고정됩니다"
+      : ` · ${md(v.day)} 자정 고정값 (그때 평균 ${f1(+v.avg)}점, ${v.sessions}회) · 다음에 면접을 종료한 날 다시 갱신`;
+    h += `<div class="srow"><b>백분위</b><span>${pl}<span class="muted">${tail}</span></span></div>`;
+    if (self && v.consent === false) h += `<label class="srow"><input type="checkbox" data-score="consent"> 내 점수를 이름 없이 같은 그룹 비교에 넣고 백분위를 받겠습니다</label>`;
+    if (self && v.consent) h += `<div class="muted">비교에 동의함 · 철회는 관리자에게 이메일로 요청하세요</div>`;
+    if (DB.me.admin && v.consent) h += `<div class="srow"><button class="btn sm ghost" data-score="withdraw">철회 요청 처리 (관리자)</button><span class="muted">비교군에서 빼고 이 응시자의 고정값을 지웁니다</span></div>`;
     if (sAvg.length) h += `<table><tr><th>세션</th><th>면접위원별 점수</th><th class="n">평균</th></tr>`
       + sAvg.map(o => `<tr${o.x.id === sid ? ` style="font-weight:600"` : ""}><td>${esc(sWhen(o.x))}</td><td>${o.rs.map(r => `${esc(nameOf(r.email))} ${r.score}${r.comment ? ` <span class="muted">(${esc(r.comment)})</span>` : ""}`).join("<br>")}</td><td class="n">${f1(o.a)}</td></tr>`).join("")
       + `</table>`;
     if (!sAvg.length) h += `<div class="muted">아직 점수가 없습니다.</div>`;
-    h += `<div class="muted">백분위는 면접이 종료된 세션의 세션별 평균을 다시 평균 내어 비교합니다. 다른 응시자의 점수와 이름은 보이지 않습니다.</div>`;
+    h += `<div class="muted">백분위는 면접이 종료된 세션의 세션별 평균을 다시 평균 내어, 같은 비교 그룹에서 동의한 응시자끼리 견줍니다. 다른 응시자의 점수와 이름은 보이지 않습니다.</div>`;
   }
   box.innerHTML = h;
 }
@@ -1145,6 +1170,21 @@ async function saveScore(){
 $("#scoreBox").addEventListener("click", async e => {
   const b = e.target.closest("[data-score]"); if (!b || !S) return;
   if (b.dataset.score === "save") return saveScore();
+  if (b.dataset.score === "consent") {
+    if (!b.checked) return;
+    const ok = confirm("비교 동의\n\n동의하면 내 점수가 이름 없이 같은 비교 그룹 응시자들의 백분위 계산에 들어가고, 나도 '총 N명 중 상위 x%'를 받습니다.\n\n" +
+      "⚠ 앱에서는 동의를 철회할 수 없습니다. 철회가 필요하면 관리자에게 이메일로 요청해야 합니다.\n\n동의할까요?");
+    if (!ok) { b.checked = false; return; }
+    try { await call("setConsent", {candId:S.session.candId}); toast("비교에 동의했습니다. 오늘 자정까지 실시간으로 보이고 자정에 고정됩니다"); renderScores(); }
+    catch(err){ b.checked = false; toast(err.message); }
+    return;
+  }
+  if (b.dataset.score === "withdraw") {
+    if (!armed(b, "1", "한 번 더 누르면 철회 처리", 3000)) return;
+    try { await call("withdrawConsent", {candId:S.session.candId}); toast("비교 동의를 철회 처리했습니다"); renderScores(); }
+    catch(err){ toast(err.message); }
+    return;
+  }
   try { await call("delScore", {sid:S.session.id}); toast("점수를 지웠습니다"); renderScores(); } catch(err){ toast(err.message); }
 });
 $("#scoreBox").addEventListener("keydown", e => { if (e.key === "Enter" && e.target.matches("input") && !e.isComposing) { e.preventDefault(); saveScore(); } });
@@ -2060,7 +2100,7 @@ async function adminTab(t){
     else if (t === "acl") renderAcl();
     else if (t === "bulk") { AD.alias = await call("adminAliases"); renderBulk(); }
     else if (t === "log") { AD.log = await call("inviteLog"); renderLog(); }
-    else if (t === "round") { AD.rounds = await call("adminRounds"); renderRound(); }
+    else if (t === "round") { [AD.rounds, AD.cohorts] = await Promise.all([call("adminRounds"), call("cohorts").catch(() => null)]); renderRound(); }
     else { if (!AD.gichul) AD.gichul = await call("gichul"); renderGichul(); }
   } catch(e){ $("#adminBody").innerHTML = `<div class="panel empty-msg">불러오지 못했습니다: ${esc(e.message)}</div>`; }
 }
@@ -2134,6 +2174,21 @@ function renderRound(){
       <td><button class="btn sm${r.archived_at ? " ghost" : ""}" data-a="roundToggle" data-rn="${esc(r.name)}">${r.archived_at ? "보관 해제" : "보관"}</button></td></tr>`).join("")
       || `<tr><td colspan="6" class="empty-msg">보관한 회차가 없습니다</td></tr>`}
     </tbody></table></div></div>`;
+  $("#adminBody").insertAdjacentHTML("beforeend", cohortHtml());
+}
+// 백분위 비교 그룹: 응시자 회차 → 그룹 이름 (pe_score_cohort)
+function cohortHtml(){
+  const cs = AD.cohorts;
+  if (!cs) return `<div class="panel asec"><h3>백분위 비교 그룹</h3><div class="empty-msg">비교 그룹 표를 읽지 못했습니다. sql/2026-12-17_채점_동의_스냅샷.sql 적용 여부를 확인하세요</div></div>`;
+  const cnt = {}; DB.cands.filter(c => !c.quick).forEach(c => { const r = String(c.round || "").trim(); cnt[r] = (cnt[r] || 0) + 1; });
+  const rounds = [...new Set([...Object.keys(cnt).filter(r => r), ...cs.map(x => x.round)])].sort((a, b) => b.localeCompare(a, "ko", {numeric:true}));
+  return `<div class="panel asec"><h3>백분위 비교 그룹</h3>
+    <p class="hint">같은 면접시험을 준비하는 회차를 한 그룹으로 묶습니다. 예) 141회 동차와 140회를 둘 다 "141회 면접"으로. 그룹이 같고 비교에 동의한 응시자끼리만 백분위를 냅니다. 그룹 이름을 비우고 저장하면 그 회차는 비교에서 빠집니다.${cnt[""] ? ` 회차가 비어 있는 응시자 ${cnt[""]}명은 비교에서 빠집니다.` : ""}</p>
+    <div class="tblw"><table class="at"><thead><tr><th>응시자 회차</th><th>응시자 수</th><th>비교 그룹</th><th></th></tr></thead><tbody>
+    ${rounds.map(r => { const g = (cs.find(x => x.round === r) || {}).cohort || "";
+      return `<tr><td>${esc(r)}회</td><td class="num">${cnt[r] || 0}</td><td><input type="text" data-cr="${esc(r)}" value="${esc(g)}" placeholder="예: 141회 면접" aria-label="${esc(r)}회 비교 그룹"></td>
+        <td><button class="btn sm" data-a="cohortSave" data-r="${esc(r)}">저장</button></td></tr>`; }).join("") || `<tr><td colspan="4" class="empty-msg">회차가 입력된 응시자가 없습니다</td></tr>`}
+    </tbody></table></div></div>`;
 }
 const ADMIN_ACT = {
   async memAdd(){
@@ -2192,6 +2247,12 @@ const ADMIN_ACT = {
     if (!armed(b, name + ">" + d, `한 번 더 누르면 ${name} 보관 (${d}까지)`)) return;
     must(await sb.from("pe_rounds").insert({name, closed_on:d, archived_at:new Date().toISOString(), note}).select("name"));
     AD.rounds = await call("adminRounds"); renderRound(); toast(`${name}을 보관했습니다`);
+  },
+  async cohortSave(b){
+    const r = b.dataset.r, g = document.querySelector(`input[data-cr="${CSS.escape(r)}"]`).value.trim();
+    if (g) must(await sb.from("pe_score_cohort").upsert({round:r, cohort:g}, {onConflict:"round"}));
+    else must(await sb.from("pe_score_cohort").delete().eq("round", r));
+    AD.cohorts = await call("cohorts"); renderRound(); toast(g ? `${r}회 → ${g}` : `${r}회를 비교 그룹에서 뺐습니다`);
   },
   async roundToggle(b){
     const r = AD.rounds.find(x => x.name === b.dataset.rn); if (!r) return;
