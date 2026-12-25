@@ -430,11 +430,11 @@ textarea.paste{width:100%;min-height:150px;font-family:var(--font-num);font-size
           </div>
         </div>
         <div id="cards" class="qpane"></div>
+        <div class="panel scorebox" id="scoreBox" hidden></div>
         <div class="panel overall">
           <span class="label">총평</span>
           <textarea id="overall" placeholder="전체 인상, 강점, 보완점"></textarea>
         </div>
-        <div class="panel scorebox" id="scoreBox" hidden></div>
       </section>
     </div>
 
@@ -501,6 +501,31 @@ textarea.paste{width:100%;min-height:150px;font-family:var(--font-num);font-size
       <p class="hint" id="endHas" hidden></p>
     </div>
     <footer><button class="btn" value="no">계속 진행</button><button class="btn primary" value="end">면접 종료</button></footer>
+  </form>
+</dialog>
+<dialog id="scDlg" class="small">
+  <form method="dialog" class="dlg" id="scForm">
+    <header><h2>성적 확인</h2></header>
+    <div class="body">
+      <h3>무엇을 보나요</h3>
+      <ul>
+        <li><b>세션별 점수</b>: 면접위원마다 100점 만점으로 매긴 점수와 한 줄 코멘트 (평균 60점 이상이 합격선)</li>
+        <li><b>누적 평균</b>: 면접이 종료된 세션의 세션별 평균을 다시 평균 낸 값</li>
+        <li><b>백분위</b>: 같은 비교 그룹(예: 141회 면접 = 141회 + 140회)에서 성적 확인에 동의한 응시자끼리 견준 "총 N명 중 상위 x%" (10% 단위, 5명 이상일 때만)</li>
+      </ul>
+      <h3>언제 바뀌나요</h3>
+      <ul>
+        <li>면접을 종료한 날(동의한 날)은 자정까지 실시간으로 바뀌고, 자정에 고정됩니다. 다음에 면접을 종료한 날 다시 갱신됩니다.</li>
+      </ul>
+      <h3>누가 보나요</h3>
+      <ul>
+        <li>점수는 채점한 면접위원 본인, 응시자 본인(면접 종료 후), 관리자만 봅니다. 다른 응시자의 점수와 이름은 보이지 않습니다.</li>
+        <li>동의하면 내 점수도 이름 없이 다른 동의자의 백분위 계산에 들어갑니다.</li>
+      </ul>
+      <p class="warnbox"><b>앱에서는 동의를 철회할 수 없습니다.</b><br>철회가 필요하면 관리자에게 이메일로 요청해 주세요. 철회하면 비교에서 빠지고 내 고정값도 지워집니다.</p>
+      <label class="srow" style="display:flex;gap:6px;align-items:center;margin-top:10px"><input type="checkbox" id="scAgree"> 성적 확인과 비교에 동의하며, 향후 성적 확인에도 동의합니다</label>
+    </div>
+    <footer><button class="btn" value="no">취소</button><button class="btn primary" value="ok" id="scOk" disabled>동의하고 성적 확인</button></footer>
   </form>
 </dialog>
 <dialog id="iDlg" class="small">
@@ -1104,7 +1129,7 @@ async function openSession(id){
 /* ---------- 채점 (시범: 관리자·pe_beta) ---------- */
 // 면접위원: 이 세션에 내 점수 입력. 응시자 본인·관리자: 세션별 점수·누적 평균·백분위.
 // 다른 면접위원 점수는 DB가 안 내준다(앞 점수에 끌려가지 않게)
-const SCORE_HEAD = `<span class="label">채점 (시범) · 점수는 채점한 면접위원 본인, 응시자 본인(면접 종료 후), 관리자만 봅니다</span>`;
+const SCORE_HEAD = `<span class="label" title="점수는 채점한 면접위원 본인, 응시자 본인(면접 종료 후), 관리자만 봅니다">채점 (시범)</span>`;
 const avgOf = xs => xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null;
 const f1 = v => v == null ? "-" : (Math.round(v * 10) / 10).toFixed(1);
 async function renderScores(){
@@ -1133,14 +1158,18 @@ async function renderScores(){
       + `<button class="btn sm primary" data-score="save">저장</button>${mine ? `<button class="btn sm ghost" data-score="del">지우기</button>` : ""}`
       + `<span class="muted">${mine ? `저장됨 ${esc(String(mine.updated_at).slice(5, 16).replace("T", " "))}` : "면접위원마다 100점 만점, 평균 60점 이상이 합격선"}</span></div>`;
   }
-  if (owner) {
+  const self = !!c.email && c.email === me, v = cmp || {};
+  // 응시자 본인이 아직 동의 전이면 성적은 "-"만, 안내는 [성적 확인하기] 다이얼로그에서
+  if (owner && self && !DB.me.admin && v.consent !== true) {
+    h += `<div class="srow"><span class="big">누적 평균 -</span></div><div class="srow"><b>백분위</b><span>-</span></div>`
+      + `<div class="srow"><button class="btn sm primary" data-score="consent">성적 확인하기</button></div>`;
+  } else if (owner) {
     const sAvg = sess.map(x => ({x, rs:by[x.id] || []})).filter(o => o.rs.length).map(o => ({...o, a:avgOf(o.rs.map(r => r.score))}));
     const total = avgOf(sAvg.map(o => o.a));
     h += `<div class="srow"><span class="big">누적 평균 ${f1(total)}점</span><span class="muted">점수 있는 세션 ${sAvg.length}회</span></div>`;
     // 백분위: 같은 비교 그룹의 동의자끼리. 면접 종료한 날(동의한 날)은 자정까지 실시간, 자정에 고정
-    const self = !!c.email && c.email === me, v = cmp || {};
     const pl = !cmp ? "백분위를 불러오지 못했습니다"
-      : !v.consent ? (self ? "비교에 동의하면 같은 그룹 응시자 중 몇 %인지 보입니다" : "응시자가 비교에 동의하지 않았습니다")
+      : !v.consent ? (self ? `- <button class="btn sm ghost" data-score="consent">성적 확인하기</button>` : "- (응시자 미동의)")
       : v.mode === "wait" ? "동의함 · 다음에 면접을 종료한 날부터 보입니다"
       : v.why === "nocohort" ? "이 응시자의 회차에 비교 그룹이 지정되지 않았습니다 (관리자 페이지 › 회차 보관)"
       : v.why === "none" ? `${esc(v.cohort)} · 면접이 종료된 세션에 점수가 생기면 계산합니다`
@@ -1150,14 +1179,12 @@ async function renderScores(){
       : v.mode === "live" ? " · 오늘 자정까지 실시간으로 바뀌고 자정에 고정됩니다"
       : ` · ${md(v.day)} 자정 고정값 (그때 평균 ${f1(+v.avg)}점, ${v.sessions}회) · 다음에 면접을 종료한 날 다시 갱신`;
     h += `<div class="srow"><b>백분위</b><span>${pl}<span class="muted">${tail}</span></span></div>`;
-    if (self && v.consent === false) h += `<label class="srow"><input type="checkbox" data-score="consent"> 내 점수를 이름 없이 같은 그룹 비교에 넣고 백분위를 받겠습니다</label>`;
-    if (self && v.consent) h += `<div class="muted">비교에 동의함 · 철회는 관리자에게 이메일로 요청하세요</div>`;
+    if (self && v.consent) h += `<div class="muted">성적 확인에 동의함 · 철회는 관리자에게 이메일로 요청하세요</div>`;
     if (DB.me.admin && v.consent) h += `<div class="srow"><button class="btn sm ghost" data-score="withdraw">철회 요청 처리 (관리자)</button><span class="muted">비교군에서 빼고 이 응시자의 고정값을 지웁니다</span></div>`;
     if (sAvg.length) h += `<table><tr><th>세션</th><th>면접위원별 점수</th><th class="n">평균</th></tr>`
       + sAvg.map(o => `<tr${o.x.id === sid ? ` style="font-weight:600"` : ""}><td>${esc(sWhen(o.x))}</td><td>${o.rs.map(r => `${esc(nameOf(r.email))} ${r.score}${r.comment ? ` <span class="muted">(${esc(r.comment)})</span>` : ""}`).join("<br>")}</td><td class="n">${f1(o.a)}</td></tr>`).join("")
       + `</table>`;
     if (!sAvg.length) h += `<div class="muted">아직 점수가 없습니다.</div>`;
-    h += `<div class="muted">백분위는 면접이 종료된 세션의 세션별 평균을 다시 평균 내어, 같은 비교 그룹에서 동의한 응시자끼리 견줍니다. 다른 응시자의 점수와 이름은 보이지 않습니다.</div>`;
   }
   box.innerHTML = h;
 }
@@ -1171,12 +1198,8 @@ $("#scoreBox").addEventListener("click", async e => {
   const b = e.target.closest("[data-score]"); if (!b || !S) return;
   if (b.dataset.score === "save") return saveScore();
   if (b.dataset.score === "consent") {
-    if (!b.checked) return;
-    const ok = confirm("비교 동의\n\n동의하면 내 점수가 이름 없이 같은 비교 그룹 응시자들의 백분위 계산에 들어가고, 나도 '총 N명 중 상위 x%'를 받습니다.\n\n" +
-      "⚠ 앱에서는 동의를 철회할 수 없습니다. 철회가 필요하면 관리자에게 이메일로 요청해야 합니다.\n\n동의할까요?");
-    if (!ok) { b.checked = false; return; }
-    try { await call("setConsent", {candId:S.session.candId}); toast("비교에 동의했습니다. 오늘 자정까지 실시간으로 보이고 자정에 고정됩니다"); renderScores(); }
-    catch(err){ b.checked = false; toast(err.message); }
+    $("#scAgree").checked = false; $("#scOk").disabled = true;
+    $("#scDlg").returnValue = ""; $("#scDlg").showModal();
     return;
   }
   if (b.dataset.score === "withdraw") {
@@ -1187,7 +1210,13 @@ $("#scoreBox").addEventListener("click", async e => {
   }
   try { await call("delScore", {sid:S.session.id}); toast("점수를 지웠습니다"); renderScores(); } catch(err){ toast(err.message); }
 });
-$("#scoreBox").addEventListener("keydown", e => { if (e.key === "Enter" && e.target.matches("input") && !e.isComposing) { e.preventDefault(); saveScore(); } });
+$("#scAgree").onchange = e => { $("#scOk").disabled = !e.target.checked; };
+$("#scDlg").addEventListener("close", async () => {
+  if ($("#scDlg").returnValue !== "ok" || !$("#scAgree").checked || !S) return;
+  try { await call("setConsent", {candId:S.session.candId}); toast("성적 확인에 동의했습니다. 오늘 자정까지 실시간으로 보이고 자정에 고정됩니다"); renderScores(); }
+  catch(err){ toast(err.message); }
+});
+$("#scoreBox").addEventListener("keydown",e => { if (e.key === "Enter" && e.target.matches("input") && !e.isComposing) { e.preventDefault(); saveScore(); } });
 
 /* ---------- 응시자 ---------- */
 function renderCand(){
