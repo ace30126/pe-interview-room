@@ -555,25 +555,15 @@ textarea.paste{width:100%;min-height:150px;font-family:var(--font-num);font-size
   <form method="dialog" class="dlg" id="scForm">
     <header><h2>성적 확인</h2></header>
     <div class="body">
-      <h3>무엇을 보나요</h3>
       <ul>
-        <li><b>세션별 점수</b>: 면접위원마다 100점 만점으로 매긴 점수와 한 줄 코멘트 (평균 60점 이상이 합격선)</li>
-        <li><b>누적 평균</b>: 면접이 종료된 세션의 세션별 평균을 다시 평균 낸 값</li>
-        <li><b>백분위</b>: 같은 비교 그룹(예: 141회 면접 = 141회 + 140회)에서 성적 확인에 동의한 응시자끼리 견준 "총 N명 중 상위 x%" (10% 단위, 5명 이상일 때만)</li>
+        <li>면접위원별 점수·피드백과, 같은 그룹 동의자 중 내 <b>백분위</b>(5명 이상)·<b>분포</b>(10명 이상)를 확인합니다.</li>
+        <li>점수는 채점한 면접위원과 나만 봅니다. 내 점수는 이름 없이 비교용 백데이터에 들어갑니다.</li>
+        <li>면접을 종료한 날은 자정까지 바뀌고, 자정에 고정됩니다.</li>
+        <li><b>앱에서는 철회할 수 없습니다.</b> 철회는 관리자에게 이메일로 요청하세요 (tutoreducto.pe@gmail.com)</li>
       </ul>
-      <h3>언제 바뀌나요</h3>
-      <ul>
-        <li>면접을 종료한 날(동의한 날)은 자정까지 실시간으로 바뀌고, 자정에 고정됩니다. 다음에 면접을 종료한 날 다시 갱신됩니다.</li>
-      </ul>
-      <h3>누가 보나요</h3>
-      <ul>
-        <li>점수는 채점한 면접위원 본인, 응시자 본인(면접 종료 후), 관리자만 봅니다. 다른 응시자의 점수와 이름은 보이지 않습니다.</li>
-        <li>동의하면 내 점수도 이름 없이 다른 동의자의 백분위 계산에 들어갑니다.</li>
-      </ul>
-      <p class="warnbox"><b>앱에서는 동의를 철회할 수 없습니다.</b><br>철회가 필요하면 관리자에게 이메일로 요청해 주세요. 철회하면 비교에서 빠지고 내 고정값도 지워집니다.</p>
-      <label class="srow" style="display:flex;gap:6px;align-items:center;margin-top:10px"><input type="checkbox" id="scAgree"> 성적 확인과 비교에 동의하며, 향후 성적 확인에도 동의합니다</label>
+      <label class="srow" style="display:flex;gap:6px;align-items:center;margin-top:10px"><input type="checkbox" id="scAgree"> 동의합니다 (이후 성적 확인 포함)</label>
     </div>
-    <footer><button class="btn" value="no">취소</button><button class="btn primary" value="ok" id="scOk" disabled>동의하고 성적 확인</button></footer>
+    <footer><button class="btn" value="no">취소</button><button class="btn primary" value="ok" id="scOk" disabled>동의하고 확인</button></footer>
   </form>
 </dialog>
 <dialog id="iDlg" class="small">
@@ -2385,18 +2375,21 @@ function renderRound(){
     </tbody></table></div></div>`;
   $("#adminBody").insertAdjacentHTML("beforeend", cohortHtml());
 }
-// 백분위 비교 그룹: 응시자 회차 → 그룹 이름 (pe_score_cohort)
+// 백분위 비교 그룹: '공개'로 체크한 회차끼리 한 집단으로 묶는다 (pe_score_cohort에 같은 그룹 이름으로 저장)
 function cohortHtml(){
   const cs = AD.cohorts;
   if (!cs) return `<div class="panel asec"><h3>백분위 비교 그룹</h3><div class="empty-msg">비교 그룹 표를 읽지 못했습니다. sql/2026-12-17_채점_동의_스냅샷.sql 적용 여부를 확인하세요</div></div>`;
   const cnt = {}; DB.cands.filter(c => !c.quick).forEach(c => { const r = String(c.round || "").trim(); cnt[r] = (cnt[r] || 0) + 1; });
   const rounds = [...new Set([...Object.keys(cnt).filter(r => r), ...cs.map(x => x.round)])].sort((a, b) => b.localeCompare(a, "ko", {numeric:true}));
+  // 그룹 이름: 지금 가장 많이 쓰인 이름 (예전 방식으로 이름이 여러 개면 저장할 때 하나로 합쳐진다)
+  const names = {}; cs.forEach(x => names[x.cohort] = (names[x.cohort] || 0) + 1);
+  const gname = Object.keys(names).sort((a, b) => names[b] - names[a])[0] || "";
+  const multi = Object.keys(names).length > 1;
   return `<div class="panel asec"><h3>백분위 비교 그룹</h3>
-    <p class="hint">같은 면접시험을 준비하는 회차를 한 그룹으로 묶습니다. 예) 141회 동차와 140회를 둘 다 "141회 면접"으로. 그룹이 같고 비교에 동의한 응시자끼리만 백분위를 냅니다. 그룹 이름을 비우고 저장하면 그 회차는 비교에서 빠집니다.${cnt[""] ? ` 회차가 비어 있는 응시자 ${cnt[""]}명은 비교에서 빠집니다.` : ""}</p>
-    <div class="tblw"><table class="at"><thead><tr><th>응시자 회차</th><th>응시자 수</th><th>비교 그룹</th><th></th></tr></thead><tbody>
-    ${rounds.map(r => { const g = (cs.find(x => x.round === r) || {}).cohort || "";
-      return `<tr><td>${esc(r)}회</td><td class="num">${cnt[r] || 0}</td><td><input type="text" data-cr="${esc(r)}" value="${esc(g)}" placeholder="예: 141회 면접" aria-label="${esc(r)}회 비교 그룹"></td>
-        <td><button class="btn sm" data-a="cohortSave" data-r="${esc(r)}">저장</button></td></tr>`; }).join("") || `<tr><td colspan="4" class="empty-msg">회차가 입력된 응시자가 없습니다</td></tr>`}
+    <p class="hint">'공개'로 체크한 회차의 응시자끼리 한 집단으로 묶어 백분위·분포를 냅니다(비교에 동의한 사람만). 체크하지 않은 회차와 회차가 빈 응시자${cnt[""] ? ` ${cnt[""]}명` : ""}은 비교에서 빠집니다.${multi ? ` <b>지금은 그룹 이름이 ${Object.keys(names).length}개로 나뉘어 있습니다(${Object.keys(names).map(esc).join(", ")}). 저장하면 체크한 회차가 하나로 합쳐집니다.</b>` : ""}</p>
+    <div class="srow" style="display:flex;gap:6px;align-items:center;margin-bottom:8px"><label for="cohortName"><b>그룹 이름</b></label><input type="text" id="cohortName" value="${esc(gname)}" placeholder="예: 141회 면접" style="max-width:18em"><button class="btn sm primary" data-a="cohortSave">저장</button></div>
+    <div class="tblw"><table class="at"><thead><tr><th>공개</th><th>응시자 회차</th><th>응시자 수</th></tr></thead><tbody>
+    ${rounds.map(r => `<tr><td><input type="checkbox" data-cr="${esc(r)}"${cs.some(x => x.round === r) ? " checked" : ""} aria-label="${esc(r)}회 공개"></td><td>${esc(r)}회</td><td class="num">${cnt[r] || 0}</td></tr>`).join("") || `<tr><td colspan="3" class="empty-msg">회차가 입력된 응시자가 없습니다</td></tr>`}
     </tbody></table></div></div>`;
 }
 const ADMIN_ACT = {
@@ -2457,11 +2450,15 @@ const ADMIN_ACT = {
     must(await sb.from("pe_rounds").insert({name, closed_on:d, archived_at:new Date().toISOString(), note}).select("name"));
     AD.rounds = await call("adminRounds"); renderRound(); toast(`${name}을 보관했습니다`);
   },
-  async cohortSave(b){
-    const r = b.dataset.r, g = document.querySelector(`input[data-cr="${CSS.escape(r)}"]`).value.trim();
-    if (g) must(await sb.from("pe_score_cohort").upsert({round:r, cohort:g}, {onConflict:"round"}));
-    else must(await sb.from("pe_score_cohort").delete().eq("round", r));
-    AD.cohorts = await call("cohorts"); renderRound(); toast(g ? `${r}회 → ${g}` : `${r}회를 비교 그룹에서 뺐습니다`);
+  async cohortSave(){
+    const g = $("#cohortName").value.trim();
+    const on = [...document.querySelectorAll("input[data-cr]")].filter(x => x.checked).map(x => x.dataset.cr);
+    if (on.length && !g) throw new Error("그룹 이름을 입력하세요");
+    const off = AD.cohorts.map(x => x.round).filter(r => !on.includes(r));
+    if (off.length) must(await sb.from("pe_score_cohort").delete().in("round", off));
+    if (on.length) must(await sb.from("pe_score_cohort").upsert(on.map(r => ({round:r, cohort:g})), {onConflict:"round"}));
+    AD.cohorts = await call("cohorts"); renderRound();
+    toast(on.length ? `${g}: ${on.map(r => r + "회").join(" + ")}` : "비교 그룹을 비웠습니다");
   },
   async roundToggle(b){
     const r = AD.rounds.find(x => x.name === b.dataset.rn); if (!r) return;
