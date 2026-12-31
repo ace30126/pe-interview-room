@@ -200,8 +200,10 @@ select,input[type=text],input[type=search]{background:var(--sheet);border:1px so
 .scorebox .seg label{padding:3px 10px;cursor:pointer;display:flex;gap:4px;align-items:center}
 .scorebox .seg label:has(input:checked){background:var(--ink);color:var(--paper)}
 .scorebox .seg input{position:absolute;opacity:0;pointer-events:none}
-.scorebox .sc-items{display:flex;flex-direction:column;gap:4px;max-width:340px}
-.scorebox .sc-it{display:grid;grid-template-columns:10em 5em 3em;gap:8px;align-items:center}
+.scorebox .sc-items{display:flex;flex-direction:column;gap:4px}
+.scorebox .sc-it{display:grid;grid-template-columns:10em 5em 3em minmax(0,1fr);gap:8px;align-items:center}
+.scorebox .sc-it small{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:help}
+.scorebox .sc-sum small{cursor:default}
 .scorebox .sc-it i{font-style:normal;color:var(--muted)}
 .scorebox .scItem{width:100%;text-align:right}
 .scorebox .sc-sum{border-top:1px solid var(--rule);padding-top:5px;margin-top:2px}
@@ -1169,8 +1171,18 @@ async function openSession(id){
 // 다른 면접위원 점수는 DB가 안 내준다(앞 점수에 끌려가지 않게)
 const SCORE_HEAD = `<span class="label" title="점수는 채점한 면접위원 본인, 응시자 본인(면접 종료 후), 관리자만 봅니다">채점 (시범)</span>`;
 // 공단 면접 검정내용 배점 (DB 제약 pe_scores_items_ok와 같은 순서·상한)
-const ITEMS = [{n:"실무 경험", s:"실무", max:30}, {n:"전문지식·응용능력", s:"전문", max:20}, {n:"일반 지식", s:"일반", max:20},
-               {n:"경영관리·지도감리", s:"경영", max:20}, {n:"자질·품위", s:"자질", max:10}];
+// g = 검정내용 요약 (입력칸 옆 한 줄, 마우스를 올리면 원문)
+const ITEMS = [
+  {n:"실무 경험", s:"실무", max:30, g:"책임자·협력자 참여 여부 / 구체적 내용·협력자 역할 설명",
+   f:"해당 기술사 종목과 관련된 실무 경험\n- 임무 수행 시 책임자 또는 협력자로서 참여했는지 여부\n- 구체적인 내용의 설명 및 협력자의 경우 그 역할 설명"},
+  {n:"전문지식·응용능력", s:"전문", max:20, g:"기술사 문제점·개선책 / 외국 경쟁기술 우열 견해 / 미래 기술 통찰력 / 실무 문제 해결 / 논리적 문제 해결 전개",
+   f:"해당 기술사 종목에 대한 전문지식 및 응용능력\n- 기술사의 문제점 및 개선책\n- 외국과 경쟁하는 기술과 우열성에 대한 견해\n- 미래에 대한 기술 통찰력\n- 주어진 실무 문제에 대한 해결 능력\n- 기초 지식을 바탕으로 논리적인 문제 해결 전개 능력"},
+  {n:"일반 지식", s:"일반", max:20, g:"필수 기초지식 / 원리·법칙·수식·특성값 / 공학 상식(에너지·동력·원재료·산업정보·기술동향)",
+   f:"해당 기술사 종목에 대한 일반 지식\n- 기술사가 반드시 알아야 할 기초지식\n- 실용적인 원리, 법칙, 수식, 특성값 등\n- 공학기술에 관한 상식(에너지, 동력, 원재료, 산업정보, 기술동향 등)"},
+  {n:"경영관리·지도감리", s:"경영", max:20, g:"기본 경영관리 / 지도감리 성과(기술력·경제적 유용성) / 실패 사례 원인·보완",
+   f:"기술사로서의 경영관리 및 지도 감리 능력에 관한 능력\n- 기본적인 경영 관리 능력\n- 과거에 수행한 지도 감리 성과 및 설명(기술력, 경제적 유용성 관리)\n- 과거에 행한 업무 중 실패한 경우에 대한 설명(원인 및 보완 대책)"},
+  {n:"자질·품위", s:"자질", max:10, g:"기술사 제도·역할·윤리·도덕 / 설명력·설득력·어학·일반상식",
+   f:"기술사로서의 자질 및 품위\n- 기술사 제도, 역할, 윤리규범, 도덕 등\n- 설명력, 설득력, 언어구사력, 일반상식 등"}];
 // 분포: 그룹 동의자 누적 평균의 10점 구간 인원(dist, 10명 이상일 때만 DB가 준다)
 // 구간 인원을 정규분포 커널(σ=6점)로 펴서 색칠한 면적으로 그린다. 인원수 축 없이 모양과 내 위치만
 const REDUCED = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -1278,8 +1290,8 @@ async function renderScores(){
       + `<label><input type="radio" name="scMode" value="items"${im ? " checked" : ""}>항목별</label></span>`
       + `<span class="muted">${mine ? `저장됨 ${esc(String(mine.updated_at).slice(5, 16).replace("T", " "))}` : "면접위원마다 100점 만점, 평균 60점 이상이 합격선"}</span></div>`
       + `<div class="sc-items"${im ? "" : " hidden"}>` + ITEMS.map((it, i) =>
-          `<label class="sc-it"><span>${it.n}</span><input type="number" class="scItem" data-i="${i}" min="0" max="${it.max}" step="1" inputmode="numeric" value="${mine && mine.items ? mine.items[i] : ""}"><i>/ ${it.max}</i></label>`).join("")
-      + `<div class="sc-it sc-sum"><span>합계</span><b id="scSum">-</b><i>/ 100</i></div></div>`
+          `<label class="sc-it"><span>${it.n}</span><input type="number" class="scItem" data-i="${i}" min="0" max="${it.max}" step="1" inputmode="numeric" value="${mine && mine.items ? mine.items[i] : ""}"><i>/ ${it.max}</i><small title="${esc(it.f)}">${esc(it.g)}</small></label>`).join("")
+      + `<div class="sc-it sc-sum"><span>합계</span><b id="scSum">-</b><i>/ 100</i><small id="scSumNote"></small></div></div>`
       + `<div class="srow"><span class="sc-total"${im ? " hidden" : ""}><input type="number" id="scoreIn" min="0" max="100" step="1" inputmode="numeric" placeholder="0~100" value="${mine && !mine.items ? mine.score : ""}"></span>`
       + `<input id="scoreCm" maxlength="500" placeholder="피드백 한 줄 (선택)" value="${esc(mine ? mine.comment : "")}">`
       + `<button class="btn sm primary" data-score="save">저장</button>${mine ? `<button class="btn sm ghost" data-score="del">지우기</button>` : ""}</div>`;
@@ -1326,8 +1338,11 @@ async function renderScores(){
   if ($("#scSum")) showSum();
 }
 function showSum(){
-  const r = scoreItems();
-  $("#scSum").textContent = r.bad >= 0 ? (r.xs.some((x, i) => x > ITEMS[i].max) ? "상한 초과" : "-") : String(r.sum);
+  const els = [...document.querySelectorAll("#scoreBox .scItem")];
+  let sum = 0, filled = 0;
+  els.forEach((e, i) => { const v = e.value.trim(); if (v === "" || isNaN(+v)) return; filled++; sum += Math.min(ITEMS[i].max, Math.max(0, Math.round(+v))); });
+  $("#scSum").textContent = filled ? String(sum) : "-";
+  const note = $("#scSumNote"); if (note) note.textContent = filled && filled < els.length ? `${els.length - filled}개 항목 미입력` : "";
 }
 function scoreItems(){
   const xs = [...document.querySelectorAll("#scoreBox .scItem")].map(e => e.value.trim());
