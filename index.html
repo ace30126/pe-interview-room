@@ -204,18 +204,38 @@ select,input[type=text],input[type=search]{background:var(--sheet);border:1px so
 .scorebox .sc-it i{font-style:normal;color:var(--muted)}
 .scorebox .scItem{width:5em}
 .scorebox .sc-sum{align-self:flex-end;padding-bottom:5px}
-.scorebox .sc-dist{display:flex;flex-direction:column;gap:4px;margin:4px 0 2px}
-.scorebox .sc-dist svg{display:block;width:100%;height:auto;overflow:visible}
+.scorebox .sc-dist,.scorebox .sc-trend{display:flex;flex-direction:column;gap:4px;margin:4px 0 2px}
+.scorebox .sc-dist svg,.scorebox .sc-trend svg{display:block;width:100%;height:auto;overflow:visible}
 .scorebox .sc-dist .muted{font-size:12px}
 .scorebox .sc-dist line.base{stroke:var(--rule)}
-.scorebox .sc-dist rect{fill:var(--rule)}
-.scorebox .sc-dist rect.me{fill:var(--accent);opacity:.55}
-.scorebox .sc-dist .curve{fill:none;stroke:var(--ink);stroke-width:1.5;opacity:.6}
-.scorebox .sc-dist line.pass{stroke:var(--ink);stroke-dasharray:3 3;opacity:.45}
+.scorebox .sc-dist .area{fill:url(#scDG)}
+.scorebox .sc-dist .area-hi{fill:var(--accent);opacity:.28}
+.scorebox .sc-dist .curve{fill:none;stroke:var(--accent);stroke-width:2;opacity:.9}
+.scorebox line.pass{stroke:var(--ink);stroke-dasharray:3 3;opacity:.45}
 .scorebox .sc-dist line.mark{stroke:var(--accent);stroke-width:2}
-.scorebox .sc-dist text{font-size:11px;fill:var(--ink)}
+.scorebox .sc-dist .mark-dot{fill:var(--sheet);stroke:var(--accent);stroke-width:2.5}
+.scorebox .sc-dist text,.scorebox .sc-trend text{font-size:11px;fill:var(--ink)}
 .scorebox .sc-dist text.mark{fill:var(--accent);font-weight:600;font-size:12px}
-.scorebox .sc-dist text.pass,.scorebox .sc-dist text.ax{opacity:.6}
+.scorebox text.pass,.scorebox text.ax{opacity:.6}
+.scorebox .sc-trend line.grid{stroke:var(--rule)}
+.scorebox .sc-trend .tline{fill:none;stroke:var(--accent);stroke-width:2}
+.scorebox .sc-trend .dot{fill:var(--sheet);stroke:var(--accent);stroke-width:2;transition:r .15s}
+.scorebox .sc-trend .tp.last .dot{fill:var(--accent)}
+.scorebox .sc-trend .tp:hover .dot{r:7}
+.scorebox .sc-trend .hit{fill:transparent;cursor:pointer}
+.scorebox .sc-trend .tlab{font-weight:600;font-size:12px;fill:var(--accent)}
+.scorebox .sc-trend .tw{position:relative}
+.scorebox .sc-trend .tip{position:absolute;z-index:5;pointer-events:none;background:var(--sheet);border:1px solid var(--rule);border-radius:6px;padding:6px 9px;font-size:12px;line-height:1.5;box-shadow:0 4px 14px rgba(0,0,0,.25);white-space:nowrap}
+/* 처음 그릴 때: 분포 면적이 바닥에서 차오르고 '나'가 뒤따라 나타남 / 추이 선이 그려지고 점이 차례로 */
+@keyframes scGrow{from{transform:scaleY(0)}to{transform:scaleY(1)}}
+@keyframes scFade{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+@keyframes scDraw{from{stroke-dashoffset:1}to{stroke-dashoffset:0}}
+@keyframes scPop{from{opacity:0}to{opacity:1}}
+.scorebox .sc-dist.anim .grow{animation:scGrow .9s cubic-bezier(.2,.8,.2,1) both}
+.scorebox .sc-dist.anim .me-g{animation:scFade .5s ease-out .75s both}
+.scorebox .sc-trend.anim .tline{stroke-dasharray:1;animation:scDraw .9s ease-out both}
+.scorebox .sc-trend.anim .tp{animation:scPop .35s ease-out both;animation-delay:calc(var(--d) + .15s)}
+@media (prefers-reduced-motion: reduce){.scorebox .anim *{animation:none!important}}
 .scorebox .sc-iavg{display:flex;flex-direction:column;gap:3px}
 .scorebox .sc-ibar{display:grid;grid-template-columns:9em 1fr 5.5em;gap:8px;align-items:center;font-size:12px}
 .scorebox .sc-ibar .bar{height:6px;background:var(--rule);border-radius:3px;overflow:hidden}
@@ -1158,40 +1178,80 @@ const SCORE_HEAD = `<span class="label" title="점수는 채점한 면접위원 
 // 공단 면접 검정내용 배점 (DB 제약 pe_scores_items_ok와 같은 순서·상한)
 const ITEMS = [{n:"실무 경험", s:"실무", max:30}, {n:"전문지식·응용능력", s:"전문", max:20}, {n:"일반 지식", s:"일반", max:20},
                {n:"경영관리·지도감리", s:"경영", max:20}, {n:"자질·품위", s:"자질", max:10}];
-// 분포: 그룹 동의자 누적 평균의 10점 구간 인원(dist, 10명 이상일 때만 DB가 준다). 인원수 축 없이 모양과 내 위치만
-function distHtml(v, W){
+// 분포: 그룹 동의자 누적 평균의 10점 구간 인원(dist, 10명 이상일 때만 DB가 준다)
+// 구간 인원을 정규분포 커널(σ=6점)로 펴서 색칠한 면적으로 그린다. 인원수 축 없이 모양과 내 위치만
+const REDUCED = matchMedia("(prefers-reduced-motion: reduce)").matches;
+function distHtml(v, W, anim){
   if (!Array.isArray(v.dist)) return `<div class="srow"><b>분포</b><span class="muted">${v.mode === "snap" && v.n >= 10 ? "다음 자정 고정 때부터 보입니다" : "동의한 응시자가 10명 이상이면 그룹 안 내 위치를 그림으로 보여 드립니다"}</span></div>`;
   // W = 패널 실제 폭(px). viewBox를 같은 폭으로 잡아 글자 크기가 늘어나지 않게 한다
   W = Math.max(280, Math.round(W || 300));
-  const H = 150, B = 116, top = 14, max = Math.max(...v.dist, 1), bw = W / 10, me = +v.avg, gap = Math.min(6, bw * .12);
-  const y = c => B - (c / max) * (B - top);
-  let svg = `<line x1="0" x2="${W}" y1="${B}" y2="${B}" class="base"/>`;
-  svg += v.dist.map((c, i) => c ? `<rect x="${i * bw + gap}" y="${y(c)}" width="${bw - gap * 2}" height="${B - y(c)}" rx="3" class="${me >= i * 10 && (me < i * 10 + 10 || i === 9) ? "me" : ""}"/>` : "").join("");
-  // 막대 꼭대기를 잇는 곡선. 제어점을 이웃 두 점 높이 사이로 묶어 막대보다 튀어나가거나 출렁이지 않게
-  const pts = [[0, B], ...v.dist.map((c, i) => [i * bw + bw / 2, y(c)]), [W, B]];
-  let d = `M${pts[0][0]},${pts[0][1]}`;
-  for (let i = 0; i < pts.length - 1; i++) {
-    const p0 = pts[i - 1] || pts[i], p1 = pts[i], p2 = pts[i + 1], p3 = pts[i + 2] || p2;
-    const lo = Math.min(p1[1], p2[1]), hi = Math.max(p1[1], p2[1]), cl = t => Math.min(hi, Math.max(lo, t));
-    const c1 = [p1[0] + (p2[0] - p0[0]) / 6, cl(p1[1] + (p2[1] - p0[1]) / 6)], c2 = [p2[0] - (p3[0] - p1[0]) / 6, cl(p2[1] - (p3[1] - p1[1]) / 6)];
-    d += ` C${c1[0].toFixed(1)},${c1[1].toFixed(1)} ${c2[0].toFixed(1)},${c2[1].toFixed(1)} ${p2[0].toFixed(1)},${p2[1].toFixed(1)}`;
-  }
-  svg += `<path d="${d}" class="curve"/>`;
+  const H = 150, B = 116, top = 18, me = +v.avg, X = t => t / 100 * W, SG = 6;
+  const dens = t => v.dist.reduce((a, c, i) => a + c * Math.exp(-((t - (i * 10 + 5)) ** 2) / (2 * SG * SG)), 0);
+  const xs = Array.from({length:101}, (_, t) => t), ds = xs.map(dens), max = Math.max(...ds, 1e-9);
+  const Y = d => B - d / max * (B - top);
+  const line = xs.map((t, k) => `${k ? "L" : "M"}${X(t).toFixed(1)},${Y(ds[k]).toFixed(1)}`).join("");
+  const mx = Math.min(W - 1, X(me)), my = Y(dens(Math.min(100, me)));
+  // 내 점수 오른쪽(나보다 높은 사람) 면적은 진하게
+  const right = xs.filter(t => t >= me);
+  const rArea = right.length ? `M${mx.toFixed(1)},${B} L${mx.toFixed(1)},${my.toFixed(1)}` + right.map(t => `L${X(t).toFixed(1)},${Y(dens(t)).toFixed(1)}`).join("") + `L${W},${B}Z` : "";
+  const a = anim && !REDUCED ? " anim" : "";
+  let svg = `<defs><linearGradient id="scDG" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--accent)" stop-opacity=".45"/><stop offset="1" stop-color="var(--accent)" stop-opacity=".06"/></linearGradient></defs>`;
+  svg += `<g class="grow" style="transform-origin:0 ${B}px">`
+    + `<path d="${line}L${W},${B}L0,${B}Z" class="area"/>`
+    + (rArea ? `<path d="${rArea}" class="area-hi"/>` : "")
+    + `<path d="${line}" class="curve"/></g>`;
+  svg += `<line x1="0" x2="${W}" y1="${B}" y2="${B}" class="base"/>`;
   // 합격선 글자는 '나' 표시가 오른쪽 가까이 있으면 선 왼쪽에 쓴다
-  const px = W * .6, mx = Math.min(W - 1, me / 100 * W), left = mx > px && mx - px < 80;
-  svg += `<line x1="${px}" x2="${px}" y1="${top - 8}" y2="${B}" class="pass"/><text x="${left ? px - 5 : px + 5}" y="${top - 1}" text-anchor="${left ? "end" : "start"}" class="pass">합격선 60</text>`;
-  svg += `<line x1="${mx}" x2="${mx}" y1="${top + 6}" y2="${B + 5}" class="mark"/><text x="${mx}" y="${B + 18}" text-anchor="${mx < 30 ? "start" : mx > W - 30 ? "end" : "middle"}" class="mark">나 ${f1(me)}</text>`;
-  svg += [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100].map(t => `<text x="${t / 100 * W}" y="${H - 2}" text-anchor="${t === 0 ? "start" : t === 100 ? "end" : "middle"}" class="ax">${t}</text>`).join("");
-  return `<div class="sc-dist"><b>분포</b><svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="${esc(v.cohort)} 동의자 ${v.n}명의 누적 평균 분포에서 내 위치 ${f1(me)}점">${svg}</svg>`
-    + `<span class="muted">${esc(v.cohort)} 동의자 ${v.n}명의 누적 평균을 10점 구간으로 센 모양 · 이름·인원수는 표시하지 않습니다 · 백분위와 같은 시점 기준</span></div>`;
+  const px = X(60), left = mx > px && mx - px < 80;
+  svg += `<line x1="${px}" x2="${px}" y1="${top - 12}" y2="${B}" class="pass"/><text x="${left ? px - 5 : px + 5}" y="${top - 5}" text-anchor="${left ? "end" : "start"}" class="pass">합격선 60</text>`;
+  svg += `<g class="me-g"><line x1="${mx}" x2="${mx}" y1="${my}" y2="${B + 5}" class="mark"/><circle cx="${mx}" cy="${my}" r="5" class="mark-dot"/>`
+    + `<text x="${mx}" y="${B + 18}" text-anchor="${mx < 30 ? "start" : mx > W - 30 ? "end" : "middle"}" class="mark">나 ${f1(me)}</text></g>`;
+  svg += [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100].map(t => `<text x="${X(t)}" y="${H - 2}" text-anchor="${t === 0 ? "start" : t === 100 ? "end" : "middle"}" class="ax">${t}</text>`).join("");
+  return `<div class="sc-dist${a}"><b>분포</b><svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="${esc(v.cohort)} 동의자 ${v.n}명의 누적 평균 분포에서 내 위치 ${f1(me)}점">${svg}</svg>`
+    + `<span class="muted">${esc(v.cohort)} 동의자 ${v.n}명의 누적 평균 분포 · 진한 부분 = 나보다 높은 사람 · 이름·인원수는 표시하지 않습니다 · 백분위와 같은 시점 기준</span></div>`;
 }
-// 창 크기가 바뀌면 분포 그림만 새 폭으로 다시 그린다
-let distLast = null, distTimer = 0;
+// 세션별 점수 추이: 점 = 세션 평균. 가장 최근 세션은 값이 떠 있고, 나머지는 마우스를 올리면 날짜·점수·면접위원
+function trendHtml(T, W, anim){
+  W = Math.max(280, Math.round(W || 300));
+  const H = 150, B = 120, top = 26, pl = 64, pr = 36, n = T.length, sc = T.map(o => o.a);
+  // 세로 범위는 점수 둘레로 좁힌다 (합격선 60은 항상 안에)
+  const lo = Math.max(0, Math.min(50, Math.floor((Math.min(...sc) - 5) / 10) * 10)), hi = Math.min(100, Math.max(70, Math.ceil((Math.max(...sc) + 5) / 10) * 10));
+  const Y = a => B - (a - lo) / (hi - lo) * (B - top);
+  const X = i => n === 1 ? (pl + W - pr) / 2 : pl + i * (W - pl - pr) / (n - 1);
+  const a = anim && !REDUCED ? " anim" : "";
+  let svg = [lo, 60, hi].filter((t, i, z) => z.indexOf(t) === i).map(t =>
+    `<line x1="0" x2="${W}" y1="${Y(t)}" y2="${Y(t)}" class="${t === 60 ? "pass" : "grid"}"/><text x="0" y="${Y(t) - 3}" class="ax">${t === 60 ? "합격선 60" : t}</text>`).join("");
+  if (n > 1) svg += `<path d="${T.map((o, i) => `${i ? "L" : "M"}${X(i).toFixed(1)},${Y(o.a).toFixed(1)}`).join("")}" pathLength="1" class="tline"/>`;
+  svg += T.map((o, i) => {
+    const last = i === n - 1, x = X(i), y = Y(o.a);
+    return `<g class="tp${last ? " last" : ""}" data-ti="${i}" style="--d:${(i / Math.max(1, n - 1) * .6).toFixed(2)}s"><circle cx="${x}" cy="${y}" r="14" class="hit"/><circle cx="${x}" cy="${y}" r="${last ? 6 : 4.5}" class="dot"/>`
+      + (last ? `<text x="${x}" y="${y - 12}" text-anchor="${x > W - 40 ? "end" : "middle"}" class="tlab">${esc(md(o.x.date))} ${f1(o.a)}점</text>` : "")
+      + `<text x="${x}" y="${H - 4}" text-anchor="middle" class="ax">${esc(md(o.x.date))}</text></g>`;
+  }).join("");
+  return `<div class="sc-trend${a}"><b>세션별 점수</b><div class="tw"><svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="세션 ${n}회의 점수 추이">${svg}</svg><div class="tip" hidden></div></div></div>`;
+}
+// 창 크기가 바뀌면 그림만 새 폭으로 다시 그린다 (애니메이션 없이)
+let distLast = null, trendLast = null, distTimer = 0;
 const distW = () => $("#scoreBox").clientWidth - 28;
 window.addEventListener("resize", () => {
   clearTimeout(distTimer);
-  distTimer = setTimeout(() => { const el = $("#scoreBox .sc-dist"); if (el && distLast) el.outerHTML = distHtml(distLast, distW()); }, 150);
+  distTimer = setTimeout(() => {
+    const el = $("#scoreBox .sc-dist"); if (el && distLast) el.outerHTML = distHtml(distLast, distW());
+    const tr = $("#scoreBox .sc-trend"); if (tr && trendLast) tr.outerHTML = trendHtml(trendLast, distW());
+  }, 150);
 });
+function showTip(g){
+  const tw = g.closest(".tw"), tip = tw.querySelector(".tip"), o = trendLast && trendLast[+g.dataset.ti];
+  if (!o) return;
+  tip.innerHTML = `<b>${esc(sWhen(o.x))}</b> · 평균 ${f1(o.a)}점<br>` + o.rs.map(r => `${esc(nameOf(r.email))} ${r.score}${r.items ? ` <span class="muted">[${r.items.map((x, i) => `${ITEMS[i].s} ${x}`).join(" · ")}]</span>` : ""}`).join("<br>");
+  tip.hidden = false;
+  const d = g.querySelector(".dot"), sr = tw.getBoundingClientRect(), r = d.getBoundingClientRect();
+  const x = r.left + r.width / 2 - sr.left, w = tip.offsetWidth;
+  tip.style.left = Math.max(0, Math.min(sr.width - w, x - w / 2)) + "px";
+  tip.style.top = (r.top - sr.top - tip.offsetHeight - 10) + "px";
+}
+$("#scoreBox").addEventListener("mouseover", e => { const g = e.target.closest(".tp"); if (g) showTip(g); });
+$("#scoreBox").addEventListener("mouseout", e => { const g = e.target.closest(".tp"); if (g && !g.contains(e.relatedTarget)) { const t = g.closest(".tw").querySelector(".tip"); t.hidden = true; } });
 const avgOf = xs => xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null;
 const f1 = v => v == null ? "-" : (Math.round(v * 10) / 10).toFixed(1);
 async function renderScores(){
@@ -1235,7 +1295,7 @@ async function renderScores(){
   } else if (owner) {
     const sAvg = sess.map(x => ({x, rs:by[x.id] || []})).filter(o => o.rs.length).map(o => ({...o, a:avgOf(o.rs.map(r => r.score))}));
     const total = avgOf(sAvg.map(o => o.a));
-    h += `<div class="srow"><span class="big">누적 평균 ${f1(total)}점</span><span class="muted">점수 있는 세션 ${sAvg.length}회</span></div>`;
+
     // 백분위: 같은 비교 그룹의 동의자끼리. 면접 종료한 날(동의한 날)은 자정까지 실시간, 자정에 고정
     const pl = !cmp ? "백분위를 불러오지 못했습니다"
       : !v.consent ? (self ? `- <button class="btn sm ghost" data-score="consent">성적 확인하기</button>` : "- (응시자 미동의)")
@@ -1249,7 +1309,10 @@ async function renderScores(){
       : ` · ${md(v.day)} 자정 고정값 (그때 평균 ${f1(+v.avg)}점, ${v.sessions}회) · 다음에 면접을 종료한 날 다시 갱신`;
     h += `<div class="srow"><b>백분위</b><span>${pl}<span class="muted">${tail}</span></span></div>`;
     distLast = v.consent && !v.why && v.mode !== "wait" ? v : null;
-    if (distLast) h += distHtml(v, distW());
+    if (distLast) h += distHtml(v, distW(), true);
+    // 누적 평균은 백분위 계산 기준으로만 작게, 대신 세션별 점수 추이
+    trendLast = sAvg.length ? sAvg : null;
+    if (trendLast) h += trendHtml(sAvg, distW(), true) + `<div class="muted">누적 평균 ${f1(total)}점 (점수 있는 세션 ${sAvg.length}회 · 백분위 계산 기준)</div>`;
     if (self && v.consent) h += `<div class="muted">성적 확인에 동의함 · 철회는 관리자에게 이메일로 요청하세요</div>`;
     if (DB.me.admin && v.consent) h += `<div class="srow"><button class="btn sm ghost" data-score="withdraw">철회 요청 처리 (관리자)</button><span class="muted">비교군에서 빼고 이 응시자의 고정값을 지웁니다</span></div>`;
     if (sAvg.length) h += `<table><tr><th>세션</th><th>면접위원별 점수</th><th class="n">평균</th></tr>`
