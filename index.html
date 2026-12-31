@@ -200,10 +200,12 @@ select,input[type=text],input[type=search]{background:var(--sheet);border:1px so
 .scorebox .seg label{padding:3px 10px;cursor:pointer;display:flex;gap:4px;align-items:center}
 .scorebox .seg label:has(input:checked){background:var(--ink);color:var(--paper)}
 .scorebox .seg input{position:absolute;opacity:0;pointer-events:none}
-.scorebox .sc-it{display:flex;flex-direction:column;gap:2px;font-size:12px}
+.scorebox .sc-items{display:flex;flex-direction:column;gap:4px;max-width:340px}
+.scorebox .sc-it{display:grid;grid-template-columns:10em 5em 3em;gap:8px;align-items:center}
 .scorebox .sc-it i{font-style:normal;color:var(--muted)}
-.scorebox .scItem{width:5em}
-.scorebox .sc-sum{align-self:flex-end;padding-bottom:5px}
+.scorebox .scItem{width:100%;text-align:right}
+.scorebox .sc-sum{border-top:1px solid var(--rule);padding-top:5px;margin-top:2px}
+.scorebox .sc-sum b{text-align:right;padding-right:9px}
 .scorebox .sc-dist,.scorebox .sc-trend{display:flex;flex-direction:column;gap:4px;margin:4px 0 2px}
 .scorebox .sc-dist svg,.scorebox .sc-trend svg{display:block;width:100%;height:auto;overflow:visible}
 .scorebox .sc-dist .muted{font-size:12px}
@@ -215,6 +217,7 @@ select,input[type=text],input[type=search]{background:var(--sheet);border:1px so
 .scorebox .sc-dist line.mark{stroke:var(--accent);stroke-width:2}
 .scorebox .sc-dist .mark-dot{fill:var(--sheet);stroke:var(--accent);stroke-width:2.5}
 .scorebox .sc-dist text,.scorebox .sc-trend text{font-size:11px;fill:var(--ink)}
+.scorebox .sc-dist text.grp{font-size:12px;font-weight:600;opacity:.8}
 .scorebox .sc-dist text.mark{fill:var(--accent);font-weight:600;font-size:12px}
 .scorebox text.pass,.scorebox text.ax{opacity:.6}
 .scorebox .sc-trend line.grid{stroke:var(--rule)}
@@ -1207,10 +1210,12 @@ function distHtml(v, W, anim){
   svg += `<g class="me-g"><line x1="${mx}" x2="${mx}" y1="${my}" y2="${B + 5}" class="mark"/><circle cx="${mx}" cy="${my}" r="5" class="mark-dot"/>`
     + `<text x="${mx}" y="${B + 18}" text-anchor="${mx < 30 ? "start" : mx > W - 30 ? "end" : "middle"}" class="mark">나 ${f1(me)}</text></g>`;
   svg += [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100].map(t => `<text x="${X(t)}" y="${H - 2}" text-anchor="${t === 0 ? "start" : t === 100 ? "end" : "middle"}" class="ax">${t}</text>`).join("");
+  svg += `<text x="${W}" y="${top - 5}" text-anchor="end" class="grp">집단: ${v.n}명</text>`;
   return `<div class="sc-dist${a}"><b>분포</b><svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="${esc(v.cohort)} 동의자 ${v.n}명의 누적 평균 분포에서 내 위치 ${f1(me)}점">${svg}</svg>`
-    + `<span class="muted">${esc(v.cohort)} 동의자 ${v.n}명의 누적 평균 분포 · 진한 부분 = 나보다 높은 사람 · 이름·인원수는 표시하지 않습니다 · 백분위와 같은 시점 기준</span></div>`;
+    + `</div>`;
 }
-// 세션별 점수 추이: 점 = 세션 평균. 가장 최근 세션은 값이 떠 있고, 나머지는 마우스를 올리면 날짜·점수·면접위원
+// 세션별 점수: 점 1개 = 채점 1건(세션 × 면접위원). 가장 최근 채점은 값이 떠 있고, 나머지는 마우스를 올리면 날짜·점수·면접위원
+const trendPts = sAvg => sAvg.flatMap(o => o.rs.map(r => ({x:o.x, r, a:r.score})));
 function trendHtml(T, W, anim){
   W = Math.max(280, Math.round(W || 300));
   const H = 150, B = 120, top = 26, pl = 64, pr = 36, n = T.length, sc = T.map(o => o.a);
@@ -1223,12 +1228,12 @@ function trendHtml(T, W, anim){
     `<line x1="0" x2="${W}" y1="${Y(t)}" y2="${Y(t)}" class="${t === 60 ? "pass" : "grid"}"/><text x="0" y="${Y(t) - 3}" class="ax">${t === 60 ? "합격선 60" : t}</text>`).join("");
   if (n > 1) svg += `<path d="${T.map((o, i) => `${i ? "L" : "M"}${X(i).toFixed(1)},${Y(o.a).toFixed(1)}`).join("")}" pathLength="1" class="tline"/>`;
   svg += T.map((o, i) => {
-    const last = i === n - 1, x = X(i), y = Y(o.a);
+    const last = i === n - 1, x = X(i), y = Y(o.a), newDay = !i || T[i - 1].x.date !== o.x.date;
     return `<g class="tp${last ? " last" : ""}" data-ti="${i}" style="--d:${(i / Math.max(1, n - 1) * .6).toFixed(2)}s"><circle cx="${x}" cy="${y}" r="14" class="hit"/><circle cx="${x}" cy="${y}" r="${last ? 6 : 4.5}" class="dot"/>`
-      + (last ? `<text x="${x}" y="${y - 12}" text-anchor="${x > W - 40 ? "end" : "middle"}" class="tlab">${esc(md(o.x.date))} ${f1(o.a)}점</text>` : "")
-      + `<text x="${x}" y="${H - 4}" text-anchor="middle" class="ax">${esc(md(o.x.date))}</text></g>`;
+      + (last ? `<text x="${x}" y="${y - 12}" text-anchor="${x > W - 40 ? "end" : "middle"}" class="tlab">${esc(md(o.x.date))} ${o.a}점</text>` : "")
+      + (newDay ? `<text x="${x}" y="${H - 4}" text-anchor="middle" class="ax">${esc(md(o.x.date))}</text>` : "") + `</g>`;
   }).join("");
-  return `<div class="sc-trend${a}"><b>세션별 점수</b><div class="tw"><svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="세션 ${n}회의 점수 추이">${svg}</svg><div class="tip" hidden></div></div></div>`;
+  return `<div class="sc-trend${a}"><b>세션별 점수</b><div class="tw"><svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="채점 ${n}건의 점수 추이">${svg}</svg><div class="tip" hidden></div></div></div>`;
 }
 // 창 크기가 바뀌면 그림만 새 폭으로 다시 그린다 (애니메이션 없이)
 let distLast = null, trendLast = null, distTimer = 0;
@@ -1243,12 +1248,14 @@ window.addEventListener("resize", () => {
 function showTip(g){
   const tw = g.closest(".tw"), tip = tw.querySelector(".tip"), o = trendLast && trendLast[+g.dataset.ti];
   if (!o) return;
-  tip.innerHTML = `<b>${esc(sWhen(o.x))}</b> · 평균 ${f1(o.a)}점<br>` + o.rs.map(r => `${esc(nameOf(r.email))} ${r.score}${r.items ? ` <span class="muted">[${r.items.map((x, i) => `${ITEMS[i].s} ${x}`).join(" · ")}]</span>` : ""}`).join("<br>");
+  const r = o.r;
+  tip.innerHTML = `<b>${esc(sWhen(o.x))}</b> · ${r.score}점 · ${esc(nameOf(r.email))}`
+    + (r.items ? `<br><span class="muted">${r.items.map((x, i) => `${ITEMS[i].s} ${x}`).join(" · ")}</span>` : "");
   tip.hidden = false;
-  const d = g.querySelector(".dot"), sr = tw.getBoundingClientRect(), r = d.getBoundingClientRect();
-  const x = r.left + r.width / 2 - sr.left, w = tip.offsetWidth;
+  const d = g.querySelector(".dot"), sr = tw.getBoundingClientRect(), dr = d.getBoundingClientRect();
+  const x = dr.left + dr.width / 2 - sr.left, w = tip.offsetWidth;
   tip.style.left = Math.max(0, Math.min(sr.width - w, x - w / 2)) + "px";
-  tip.style.top = (r.top - sr.top - tip.offsetHeight - 10) + "px";
+  tip.style.top = (dr.top - sr.top - tip.offsetHeight - 10) + "px";
 }
 $("#scoreBox").addEventListener("mouseover", e => { const g = e.target.closest(".tp"); if (g) showTip(g); });
 $("#scoreBox").addEventListener("mouseout", e => { const g = e.target.closest(".tp"); if (g && !g.contains(e.relatedTarget)) { const t = g.closest(".tw").querySelector(".tip"); t.hidden = true; } });
@@ -1275,14 +1282,14 @@ async function renderScores(){
   let h = SCORE_HEAD;
   if (scorer) {
     const mine = (by[sid] || []).find(r => r.email === me);
-    const im = mine ? !!mine.items : localStorage.getItem("pe_score_mode") === "items";
+    const im = mine ? !!mine.items : localStorage.getItem("pe_score_mode") !== "total";
     h += `<div class="srow"><b>내 점수</b><span class="seg" role="radiogroup">`
       + `<label><input type="radio" name="scMode" value="total"${im ? "" : " checked"}>총점만</label>`
       + `<label><input type="radio" name="scMode" value="items"${im ? " checked" : ""}>항목별</label></span>`
       + `<span class="muted">${mine ? `저장됨 ${esc(String(mine.updated_at).slice(5, 16).replace("T", " "))}` : "면접위원마다 100점 만점, 평균 60점 이상이 합격선"}</span></div>`
-      + `<div class="srow sc-items"${im ? "" : " hidden"}>` + ITEMS.map((it, i) =>
-          `<label class="sc-it"><span>${it.n} <i>/${it.max}</i></span><input type="number" class="scItem" data-i="${i}" min="0" max="${it.max}" step="1" inputmode="numeric" value="${mine && mine.items ? mine.items[i] : ""}"></label>`).join("")
-      + `<span class="sc-sum">합계 <b id="scSum">-</b></span></div>`
+      + `<div class="sc-items"${im ? "" : " hidden"}>` + ITEMS.map((it, i) =>
+          `<label class="sc-it"><span>${it.n}</span><input type="number" class="scItem" data-i="${i}" min="0" max="${it.max}" step="1" inputmode="numeric" value="${mine && mine.items ? mine.items[i] : ""}"><i>/ ${it.max}</i></label>`).join("")
+      + `<div class="sc-it sc-sum"><span>합계</span><b id="scSum">-</b><i>/ 100</i></div></div>`
       + `<div class="srow"><span class="sc-total"${im ? " hidden" : ""}><input type="number" id="scoreIn" min="0" max="100" step="1" inputmode="numeric" placeholder="0~100" value="${mine && !mine.items ? mine.score : ""}"></span>`
       + `<input id="scoreCm" maxlength="500" placeholder="피드백 한 줄 (선택)" value="${esc(mine ? mine.comment : "")}">`
       + `<button class="btn sm primary" data-score="save">저장</button>${mine ? `<button class="btn sm ghost" data-score="del">지우기</button>` : ""}</div>`;
@@ -1294,7 +1301,6 @@ async function renderScores(){
       + `<div class="srow"><button class="btn sm primary" data-score="consent">성적 확인하기</button></div>`;
   } else if (owner) {
     const sAvg = sess.map(x => ({x, rs:by[x.id] || []})).filter(o => o.rs.length).map(o => ({...o, a:avgOf(o.rs.map(r => r.score))}));
-    const total = avgOf(sAvg.map(o => o.a));
 
     // 백분위: 같은 비교 그룹의 동의자끼리. 면접 종료한 날(동의한 날)은 자정까지 실시간, 자정에 고정
     const pl = !cmp ? "백분위를 불러오지 못했습니다"
@@ -1305,14 +1311,14 @@ async function renderScores(){
       : v.pct == null ? `${esc(v.cohort)} · 동의한 응시자가 ${v.n}명이라 백분위를 숨겼습니다 (5명 이상부터)`
       : `<b>${esc(v.cohort)} 총 ${v.n}명 중 상위 ${v.pct}%</b>`;
     const tail = !v.consent || v.why || v.mode === "wait" ? ""
-      : v.mode === "live" ? " · 오늘 자정까지 실시간으로 바뀌고 자정에 고정됩니다"
-      : ` · ${md(v.day)} 자정 고정값 (그때 평균 ${f1(+v.avg)}점, ${v.sessions}회) · 다음에 면접을 종료한 날 다시 갱신`;
+      : v.mode === "live" ? " · 오늘 자정에 고정"
+      : ` · ${md(v.day)} 기준`;
     h += `<div class="srow"><b>백분위</b><span>${pl}<span class="muted">${tail}</span></span></div>`;
     distLast = v.consent && !v.why && v.mode !== "wait" ? v : null;
     if (distLast) h += distHtml(v, distW(), true);
     // 누적 평균은 백분위 계산 기준으로만 작게, 대신 세션별 점수 추이
-    trendLast = sAvg.length ? sAvg : null;
-    if (trendLast) h += trendHtml(sAvg, distW(), true) + `<div class="muted">누적 평균 ${f1(total)}점 (점수 있는 세션 ${sAvg.length}회 · 백분위 계산 기준)</div>`;
+    trendLast = sAvg.length ? trendPts(sAvg) : null;
+    if (trendLast) h += trendHtml(trendLast, distW(), true);
     if (self && v.consent) h += `<div class="muted">성적 확인에 동의함 · 철회는 관리자에게 이메일로 요청하세요</div>`;
     if (DB.me.admin && v.consent) h += `<div class="srow"><button class="btn sm ghost" data-score="withdraw">철회 요청 처리 (관리자)</button><span class="muted">비교군에서 빼고 이 응시자의 고정값을 지웁니다</span></div>`;
     if (sAvg.length) h += `<table><tr><th>세션</th><th>면접위원별 점수</th><th class="n">평균</th></tr>`
@@ -1331,7 +1337,7 @@ async function renderScores(){
 }
 function showSum(){
   const r = scoreItems();
-  $("#scSum").textContent = r.bad >= 0 ? (r.xs.some((x, i) => x > ITEMS[i].max) ? "상한 초과" : "-") : `${r.sum}점`;
+  $("#scSum").textContent = r.bad >= 0 ? (r.xs.some((x, i) => x > ITEMS[i].max) ? "상한 초과" : "-") : String(r.sum);
 }
 function scoreItems(){
   const xs = [...document.querySelectorAll("#scoreBox .scItem")].map(e => e.value.trim());
@@ -1382,6 +1388,13 @@ $("#scoreBox").addEventListener("input", e => {
     $("#scoreBox .sc-items").hidden = !it; $("#scoreBox .sc-total").hidden = it;
   }
   if ((e.target.classList.contains("scItem") || e.target.name === "scMode") && $("#scSum")) showSum();
+});
+$("#scoreBox").addEventListener("focusout", e => {
+  const el = e.target;
+  if (!el.matches(".scItem, #scoreIn") || el.value.trim() === "") return;
+  const mx = el.id === "scoreIn" ? 100 : ITEMS[+el.dataset.i].max, n = Math.round(+el.value);
+  const v = isNaN(n) ? "" : String(Math.min(mx, Math.max(0, n)));
+  if (v !== el.value) { el.value = v; if ($("#scSum")) showSum(); }
 });
 $("#scoreBox").addEventListener("keydown",e => { if (e.key === "Enter" && e.target.matches("input") && !e.isComposing) { e.preventDefault(); saveScore(); } });
 
